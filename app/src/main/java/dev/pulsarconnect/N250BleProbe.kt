@@ -31,6 +31,7 @@ class N250BleProbe(
     private var monitorTargets: List<BluetoothGattCharacteristic> = emptyList()
     private var monitorIndex = 0
     private var currentMonitorCharacteristic: BluetoothGattCharacteristic? = null
+    private val gattReportLines = mutableListOf<String>()
     private var callState = OtcTbtPacketBuilder.CallState.NONE
     private var callerName: String? = null
     private var missedCallCount = 0
@@ -229,16 +230,21 @@ class N250BleProbe(
                 )
                 if (!canWriteNavigation) {
                     navigationCharacteristic = null
-                    onStatus("GATT discovery complete. No verified navigation write characteristic found; no data was written.")
+                    onStatus("Navigation characteristic not writable. Checking other supported OTC display features…")
                 } else {
-                    onStatus("Bike connected. Navigation characteristic found; negotiating BLE MTU…")
+                    onStatus("Bike connected. Navigation characteristic found.")
+                }
+                val needsExtendedMtu = isWritable(alertsCharacteristic) || isWritable(generalCharacteristic) ||
+                    isWritable(missedCallsCharacteristic) || canWriteNavigation
+                if (needsExtendedMtu) {
                     try {
-                        if (!g.requestMtu(185)) onStatus("Navigation characteristic found, but MTU negotiation could not start.")
+                        if (!g.requestMtu(185)) onStatus("MTU negotiation could not start; extended packet features may be limited.")
                     } catch (e: Exception) {
                         onStatus("MTU negotiation failed: ${e.message}")
                     }
                 }
                 val report = mutableListOf<String>()
+                gattReportLines.clear()
                 g.services.forEach { service ->
                     report += "SERVICE ${service.uuid}"
                     service.characteristics.forEach { c ->
@@ -254,7 +260,8 @@ class N250BleProbe(
                         c.descriptors.forEach { d -> report += "    DESC ${d.uuid}" }
                     }
                 }
-                onGattReport(report)
+                gattReportLines.addAll(report)
+                onGattReport(gattReportLines.toList())
                 monitorTargets = g.services.flatMap { it.characteristics }
                     .filter { characteristic ->
                         val p = characteristic.properties
@@ -315,7 +322,12 @@ class N250BleProbe(
     private fun reportCharacteristicValue(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
         val hex = value.take(48).joinToString(" ") { "%02X".format(it) }
         val suffix = if (value.size > 48) " … (${value.size} bytes)" else " (${value.size} bytes)"
-        onGattReport(listOf("DATA ${characteristic.uuid}", "  $hex$suffix"))
+        val prefix = "DATA ${characteristic.uuid}"
+        gattReportLines.removeAll { it == prefix || (it.startsWith("  ") && gattReportLines.indexOf(it) > 0) }
+        gattReportLines.add(prefix)
+        gattReportLines.add("  $hex$suffix")
+        while (gattReportLines.size > 180) gattReportLines.removeAt(0)
+        onGattReport(gattReportLines.toList())
     }
 
     private fun isWritable(characteristic: BluetoothGattCharacteristic?): Boolean {
