@@ -298,7 +298,6 @@ class N250BleProbe(
     }
 
     private fun flushNavigationFrame() {
-        val currentGatt = gatt ?: return
         val characteristic = navigationCharacteristic ?: return
         val frame = pendingNavigationFrame ?: return
         if (negotiatedMtu < 51) return
@@ -310,25 +309,58 @@ class N250BleProbe(
             onStatus("Navigation characteristic is not writable.")
             return
         }
+        pendingNavigationFrame = null
+        enqueueBleWrite(characteristic, frame, writeType)
+    }
+
+    private fun enqueueBleWrite(
+        characteristic: BluetoothGattCharacteristic,
+        payload: ByteArray,
+        writeType: Int,
+        priority: Boolean = false
+    ) {
+        if (characteristic.uuid.toString() == OtcTbtPacketBuilder.NAVIGATION_UUID) {
+            writeQueue.removeIf { it.characteristic.uuid == characteristic.uuid }
+        }
+        val item = PendingBleWrite(characteristic, payload, writeType)
+        if (priority) writeQueue.addFirst(item) else writeQueue.addLast(item)
+        processNextBleWrite()
+    }
+
+    private fun processNextBleWrite() {
+        if (writeInFlight) return
+        val currentGatt = gatt ?: return
+        val item = writeQueue.pollFirst() ?: return
+        writeInFlight = true
+        handler.removeCallbacks(writeTimeoutRunnable)
         try {
             val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                currentGatt.writeCharacteristic(characteristic, frame, writeType) == BluetoothStatusCodes.SUCCESS
+                currentGatt.writeCharacteristic(item.characteristic, item.payload, item.writeType) == BluetoothStatusCodes.SUCCESS
             } else {
-                characteristic.writeType = writeType
+                item.characteristic.writeType = item.writeType
                 @Suppress("DEPRECATION")
-                characteristic.value = frame
+                item.characteristic.value = item.payload
                 @Suppress("DEPRECATION")
-                currentGatt.writeCharacteristic(characteristic)
+                currentGatt.writeCharacteristic(item.characteristic)
             }
-            if (started) {
-                pendingNavigationFrame = null
-                onStatus("Sending turn-by-turn instruction to the bike…")
+            if (!started) {
+                onStatus("Bluetooth write could not be queued.")
+                finishBleWrite()
             } else {
-                onStatus("Navigation frame could not be queued by Android Bluetooth.")
+                val timeout = if (item.writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) 140L else 1500L
+                handler.postDelayed(writeTimeoutRunnable, timeout)
             }
         } catch (e: Exception) {
-            onStatus("Navigation write error: ${e.message}")
+            onStatus("Bluetooth write error: ${e.message}")
+            finishBleWrite()
         }
+    }
+
+    private fun finishBleWrite() {
+        handler.removeCallbacks(writeTimeoutRunnable)
+        if (!writeInFlight) return
+        writeInFlight = false
+        processNextBleWrite()
     }
 
     private fun closeGattOnly() {
