@@ -109,6 +109,7 @@ class N250BleProbe(
                     onStatus("GATT connection error: $status")
                     g.close()
                     if (gatt === g) gatt = null
+                    if (!userRequestedDisconnect && lastConnectedDevice != null) scheduleReconnect()
                     return@post
                 }
                 when (newState) {
