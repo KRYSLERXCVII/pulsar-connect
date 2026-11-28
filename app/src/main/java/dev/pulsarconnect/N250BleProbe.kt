@@ -323,7 +323,13 @@ class N250BleProbe(
         val hex = value.take(48).joinToString(" ") { "%02X".format(it) }
         val suffix = if (value.size > 48) " … (${value.size} bytes)" else " (${value.size} bytes)"
         val prefix = "DATA ${characteristic.uuid}"
-        gattReportLines.removeAll { it == prefix || (it.startsWith("  ") && gattReportLines.indexOf(it) > 0) }
+        val previousIndex = gattReportLines.indexOf(prefix)
+        if (previousIndex >= 0) {
+            gattReportLines.removeAt(previousIndex)
+            if (previousIndex < gattReportLines.size && gattReportLines[previousIndex].startsWith("  ")) {
+                gattReportLines.removeAt(previousIndex)
+            }
+        }
         gattReportLines.add(prefix)
         gattReportLines.add("  $hex$suffix")
         while (gattReportLines.size > 180) gattReportLines.removeAt(0)
