@@ -47,8 +47,8 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
             extras.containsKey("android.ongoingActivityNoti.style") ||
             parsed != null || raw.contains("destination", ignoreCase = true)
 
-        if (!looksLikeNavigation) return
-        val output = parsed ?: NavigationInstruction("Navigation update", "", "", raw)
+        if (!looksLikeNavigation || parsed == null) return
+        val output = parsed
         sendBroadcast(
             Intent(NavigationInstruction.ACTION_UPDATED).setPackage(packageName).apply {
                 putExtra("active", true)
