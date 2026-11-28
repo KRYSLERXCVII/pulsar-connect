@@ -50,6 +50,10 @@ class MainActivity : ComponentActivity() {
 
     private val navigationReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == GoogleMapsNotificationListener.ACTION_WHATSAPP_ALERT) {
+                intent.getStringExtra("sender")?.let { probe.sendWhatsAppAlert(it) }
+                return
+            }
             if (intent?.action != NavigationInstruction.ACTION_UPDATED) return
             if (!intent.getBooleanExtra("active", true)) {
                 navigationInstruction.value = null
@@ -95,7 +99,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val navFilter = IntentFilter(NavigationInstruction.ACTION_UPDATED)
+        val navFilter = IntentFilter(NavigationInstruction.ACTION_UPDATED).apply {
+            addAction(GoogleMapsNotificationListener.ACTION_WHATSAPP_ALERT)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(navigationReceiver, navFilter, Context.RECEIVER_NOT_EXPORTED)
         } else {
