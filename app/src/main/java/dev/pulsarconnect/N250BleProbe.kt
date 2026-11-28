@@ -18,7 +18,8 @@ class N250BleProbe(
     private val onStatus: (String) -> Unit,
     private val onDevice: (NearbyBleDevice) -> Unit,
     private val onGattReport: (List<String>) -> Unit,
-    private val onDeviceName: (BluetoothDevice, String, Int, String) -> Unit
+    private val onDeviceName: (BluetoothDevice, String, Int, String) -> Unit,
+    private val onHandlebarAction: (String) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val adapter = (appContext.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
@@ -28,6 +29,11 @@ class N250BleProbe(
     private var alertsCharacteristic: BluetoothGattCharacteristic? = null
     private var generalCharacteristic: BluetoothGattCharacteristic? = null
     private var missedCallsCharacteristic: BluetoothGattCharacteristic? = null
+    private var buttonCharacteristic: BluetoothGattCharacteristic? = null
+    private var controlReadPending = false
+    private var lastControlBytes: ByteArray? = null
+    private var controlBootstrapped = false
+    private var shortPressAtMs = 0L
     private var monitorTargets: List<BluetoothGattCharacteristic> = emptyList()
     private var monitorIndex = 0
     private var currentMonitorCharacteristic: BluetoothGattCharacteristic? = null
@@ -59,6 +65,18 @@ class N250BleProbe(
     private var userRequestedDisconnect = false
     private var reconnectAttempt = 0
     private val reconnectRunnable = Runnable { reconnectLastDevice() }
+    private val controlPollRunnable = object : Runnable {
+        override fun run() {
+            val currentGatt = gatt
+            val button = buttonCharacteristic
+            if (currentGatt != null && button != null && !controlReadPending) {
+                try {
+                    controlReadPending = currentGatt.readCharacteristic(button)
+                } catch (_: Exception) { controlReadPending = false }
+            }
+            handler.postDelayed(this, 700L)
+        }
+    }
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
             sendGeneralStatus()
@@ -177,8 +195,13 @@ class N250BleProbe(
 
         override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
             handler.post {
-                if (status == BluetoothGatt.GATT_SUCCESS) reportCharacteristicValue(characteristic, value)
-                nextMonitorTarget(g)
+                if (characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID) {
+                    controlReadPending = false
+                    if (status == BluetoothGatt.GATT_SUCCESS) processHandlebarBytes(value)
+                } else {
+                    if (status == BluetoothGatt.GATT_SUCCESS) reportCharacteristicValue(characteristic, value)
+                    nextMonitorTarget(g)
+                }
             }
         }
 
@@ -187,8 +210,13 @@ class N250BleProbe(
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: byteArrayOf()
             handler.post {
-                if (status == BluetoothGatt.GATT_SUCCESS) reportCharacteristicValue(characteristic, value)
-                nextMonitorTarget(g)
+                if (characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID) {
+                    controlReadPending = false
+                    if (status == BluetoothGatt.GATT_SUCCESS) processHandlebarBytes(value)
+                } else {
+                    if (status == BluetoothGatt.GATT_SUCCESS) reportCharacteristicValue(characteristic, value)
+                    nextMonitorTarget(g)
+                }
             }
         }
 
@@ -223,6 +251,7 @@ class N250BleProbe(
                 alertsCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.ALERTS_UUID))
                 generalCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.GENERAL_UUID))
                 missedCallsCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.MISSED_CALLS_UUID))
+                buttonCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.HANDLEBAR_UUID))
                 val nav = navigationCharacteristic
                 val canWriteNavigation = nav != null && (
                     nav.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 ||
@@ -264,6 +293,7 @@ class N250BleProbe(
                 onGattReport(gattReportLines.toList())
                 monitorTargets = g.services.flatMap { it.characteristics }
                     .filter { characteristic ->
+                        characteristic.uuid.toString() != OtcTbtPacketBuilder.HANDLEBAR_UUID &&
                         val p = characteristic.properties
                         p and BluetoothGattCharacteristic.PROPERTY_READ != 0 ||
                             p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ||
@@ -274,7 +304,47 @@ class N250BleProbe(
                 nextMonitorTarget(g)
                 handler.removeCallbacks(heartbeatRunnable)
                 handler.postDelayed(heartbeatRunnable, 2_000L)
+                handler.removeCallbacks(controlPollRunnable)
+                if (buttonCharacteristic?.properties?.and(BluetoothGattCharacteristic.PROPERTY_READ) != 0) {
+                    controlReadPending = false
+                    handler.postDelayed(controlPollRunnable, 700L)
+                }
                 if (navigationCharacteristic == null) onStatus("GATT discovered. Navigation characteristic not found; other readable/notify features are being inspected.")
+            }
+        }
+    }
+
+    private fun processHandlebarBytes(data: ByteArray) {
+        if (data.size < 18) return
+        val previous = lastControlBytes
+        if (previous != null && previous.contentEquals(data)) return
+        lastControlBytes = data.clone()
+        val acceptCounter = data[1].toInt() and 0xFF
+        val rejectCounter = data[2].toInt() and 0xFF
+        if (!controlBootstrapped) {
+            controlBootstrapped = true
+            return
+        }
+        if (previous == null) return
+        val oldAccept = previous[1].toInt() and 0xFF
+        val oldReject = previous[2].toInt() and 0xFF
+        if (acceptCounter != oldAccept) {
+            if (callState == OtcTbtPacketBuilder.CallState.INCOMING) {
+                onStatus("Handlebar call-accept button detected. Answer the call using the phone.")
+            } else {
+                shortPressAtMs = System.currentTimeMillis()
+                onHandlebarAction("toggle")
+                onStatus("Handlebar media play/pause detected.")
+            }
+        }
+        if (rejectCounter != oldReject) {
+            if (callState == OtcTbtPacketBuilder.CallState.INCOMING || callState == OtcTbtPacketBuilder.CallState.ACTIVE) {
+                onStatus("Handlebar call-reject button detected. End the call using the phone.")
+            } else {
+                val previousTrack = System.currentTimeMillis() - shortPressAtMs in 1..1000
+                onHandlebarAction(if (previousTrack) "previous" else "next")
+                shortPressAtMs = 0L
+                onStatus(if (previousTrack) "Handlebar previous-track gesture detected." else "Handlebar next-track gesture detected.")
             }
         }
     }
@@ -538,6 +608,10 @@ class N250BleProbe(
     private fun closeGattOnly() {
         handler.removeCallbacks(navigationStreamRunnable)
         handler.removeCallbacks(heartbeatRunnable)
+        handler.removeCallbacks(controlPollRunnable)
+        controlReadPending = false
+        lastControlBytes = null
+        controlBootstrapped = false
         activeNavigationInstruction = null
         pendingNavigationFrame = null
         writeQueue.clear()
@@ -547,6 +621,7 @@ class N250BleProbe(
         alertsCharacteristic = null
         generalCharacteristic = null
         missedCallsCharacteristic = null
+        buttonCharacteristic = null
         monitorTargets = emptyList()
         monitorIndex = 0
         currentMonitorCharacteristic = null
