@@ -62,7 +62,6 @@ class MainActivity : ComponentActivity() {
                 NavigationInstruction.ACTION_UPDATED -> {
                     if (!intent.getBooleanExtra("active", true)) {
                         navigationInstruction.value = null
-                        if (::probe.isInitialized) probe.stopNavigation()
                         return
                     }
                     val maneuver = intent.getStringExtra("maneuver").orEmpty()
@@ -72,16 +71,12 @@ class MainActivity : ComponentActivity() {
                     val parsed = GoogleMapsStepParser.parse(maneuver, distance, street, raw)
                         ?: NavigationInstruction(maneuver, distance, street, raw)
                     navigationInstruction.value = parsed
-                    if (::probe.isInitialized) probe.sendNavigation(parsed)
                 }
                 GoogleMapsNotificationListener.ACTION_MESSAGE_ALERT -> {
                     val title = intent.getStringExtra("title").orEmpty()
                     val source = intent.getStringExtra("source").orEmpty()
                     latestPhoneEvent.value = "$source • $title"
-                    if (intent.getBooleanExtra("forward", false) && ::probe.isInitialized) {
-                        if (source == "WhatsApp") probe.sendWhatsAppAlert(title)
-                        else if (source == "SMS") probe.sendSmsAlert(title)
-                    }
+                    refreshMediaSession()
                 }
                 GoogleMapsNotificationListener.ACTION_CALL_STATE -> {
                     val title = intent.getStringExtra("title").orEmpty()
@@ -89,17 +84,24 @@ class MainActivity : ComponentActivity() {
                     val state = OtcTbtPacketBuilder.CallState.values()
                         .firstOrNull { it.value == stateValue } ?: OtcTbtPacketBuilder.CallState.NONE
                     latestPhoneEvent.value = intent.getStringExtra("source").orEmpty() + if (title.isBlank()) "" else " • $title"
-                    if (::probe.isInitialized) probe.updateCallState(state, title.takeIf { it.isNotBlank() })
+                    refreshMediaSession()
                 }
                 GoogleMapsNotificationListener.ACTION_MISSED_CALL -> {
                     val title = intent.getStringExtra("title").orEmpty()
                     val body = intent.getStringExtra("body").orEmpty()
                     latestPhoneEvent.value = "Missed call • $title"
-                    if (::probe.isInitialized) probe.sendMissedCall(title, body)
+                    refreshMediaSession()
                 }
                 GoogleMapsNotificationListener.ACTION_ACTIVITY_EVENT -> {
                     latestPhoneEvent.value = intent.getStringExtra("source").orEmpty() +
                         " • " + intent.getStringExtra("title").orEmpty()
+                }
+                BikeBleForegroundService.ACTION_STATUS -> {
+                    status.value = intent.getStringExtra(BikeBleForegroundService.EXTRA_VALUE).orEmpty()
+                }
+                BikeBleForegroundService.ACTION_GATT_REPORT -> {
+                    gattLines.clear()
+                    gattLines.addAll(intent.getStringArrayListExtra(BikeBleForegroundService.EXTRA_LINES).orEmpty())
                 }
             }
         }
@@ -173,6 +175,8 @@ class MainActivity : ComponentActivity() {
             addAction(GoogleMapsNotificationListener.ACTION_CALL_STATE)
             addAction(GoogleMapsNotificationListener.ACTION_MISSED_CALL)
             addAction(GoogleMapsNotificationListener.ACTION_ACTIVITY_EVENT)
+            addAction(BikeBleForegroundService.ACTION_STATUS)
+            addAction(BikeBleForegroundService.ACTION_GATT_REPORT)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(navigationReceiver, navFilter, Context.RECEIVER_NOT_EXPORTED)
@@ -353,7 +357,11 @@ class MainActivity : ComponentActivity() {
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
                                         ) { Text("Stop scan") }
                                         OutlinedButton(
-                                            onClick = { probe.disconnect(); gattLines.clear() },
+                                            onClick = {
+                                                startService(Intent(this@MainActivity, BikeBleForegroundService::class.java).setAction(BikeBleForegroundService.ACTION_DISCONNECT))
+                                                probe.disconnect()
+                                                gattLines.clear()
+                                            },
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(13.dp),
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
@@ -520,7 +528,18 @@ class MainActivity : ComponentActivity() {
                                         }
                                         Button(
                                             onClick = {
-                                                if (hasPermissions()) probe.connect(device) else launcher.launch(permissions())
+                                                if (hasPermissions()) {
+                                                    probe.stopScan()
+                                                    val serviceIntent = Intent(this@MainActivity, BikeBleForegroundService::class.java).apply {
+                                                        action = BikeBleForegroundService.ACTION_CONNECT
+                                                        putExtra(BikeBleForegroundService.EXTRA_ADDRESS, device.address)
+                                                        putExtra(BikeBleForegroundService.EXTRA_NAME, device.name)
+                                                    }
+                                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                        ContextCompat.startForegroundService(this@MainActivity, serviceIntent)
+                                                    } else startService(serviceIntent)
+                                                    status.value = "Starting background connection to ${device.name}…"
+                                                } else launcher.launch(permissions())
                                             },
                                             modifier = Modifier.fillMaxWidth().height(44.dp),
                                             shape = RoundedCornerShape(12.dp),
