@@ -300,11 +300,11 @@ class N250BleProbe(
                 monitorTargets = g.services.flatMap { it.characteristics }
                     .filter { characteristic ->
                         val p = characteristic.properties
-                        characteristic.uuid.toString() != OtcTbtPacketBuilder.HANDLEBAR_UUID && (
-                            p and BluetoothGattCharacteristic.PROPERTY_READ != 0 ||
-                                p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ||
-                                p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
-                        )
+                        val isHandlebar = characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID
+                        val supportsEvents = p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ||
+                            p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
+                        val supportsRead = p and BluetoothGattCharacteristic.PROPERTY_READ != 0
+                        (!isHandlebar || supportsEvents) && (supportsRead || supportsEvents)
                     }
                 monitorIndex = 0
                 currentMonitorCharacteristic = null
@@ -312,7 +312,11 @@ class N250BleProbe(
                 handler.removeCallbacks(heartbeatRunnable)
                 handler.postDelayed(heartbeatRunnable, 2_000L)
                 handler.removeCallbacks(controlPollRunnable)
-                if (buttonCharacteristic?.let { it.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0 } == true) {
+                if (buttonCharacteristic?.let {
+                        it.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0 &&
+                            it.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0 &&
+                            it.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE == 0
+                    } == true) {
                     controlReadPending = false
                     handler.postDelayed(controlPollRunnable, 700L)
                 }
