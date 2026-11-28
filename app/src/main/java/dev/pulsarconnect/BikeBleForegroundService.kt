@@ -13,6 +13,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.IBinder
+import android.media.session.MediaSessionManager
 
 class BikeBleForegroundService : Service() {
     private var probe: N250BleProbe? = null
@@ -107,7 +108,8 @@ class BikeBleForegroundService : Service() {
             onStatus = ::sendStatus,
             onDevice = {},
             onGattReport = ::sendGattReport,
-            onDeviceName = { _, _, _, _ -> }
+            onDeviceName = { _, _, _, _ -> },
+            onHandlebarAction = ::dispatchMediaAction
         )
         probe = bridge
         bridge.connect(
@@ -120,6 +122,28 @@ class BikeBleForegroundService : Service() {
                 deviceType = "Motorcycle"
             )
         )
+    }
+
+    private fun dispatchMediaAction(action: String) {
+        try {
+            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val sessions = manager.getActiveSessions(ComponentName(this, GoogleMapsNotificationListener::class.java))
+            val controller = sessions.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING }
+                ?: sessions.firstOrNull()
+            val controls = controller?.transportControls
+            if (controls == null) {
+                sendStatus("Handlebar media button detected, but no active media session is available.")
+                return
+            }
+            when (action) {
+                "toggle" -> if (controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) controls.pause() else controls.play()
+                "previous" -> controls.skipToPrevious()
+                "next" -> controls.skipToNext()
+            }
+            sendStatus("Handlebar media command sent: $action")
+        } catch (e: Exception) {
+            sendStatus("Handlebar media control unavailable: ${e.message}")
+        }
     }
 
     private fun sendStatus(value: String) {
