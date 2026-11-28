@@ -204,8 +204,15 @@ class BikeBleForegroundService : Service() {
                     return
                 }
                 val telecom = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
-                if (action == "call_accept") telecom.acceptRingingCall() else telecom.endCall()
-                sendStatus(if (action == "call_accept") "Call answered from handlebar control." else "Call ended from handlebar control.")
+                if (action == "call_accept") {
+                    telecom.acceptRingingCall()
+                    sendStatus("Call answered from handlebar control.")
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    telecom.endCall()
+                    sendStatus("Call ended from handlebar control.")
+                } else {
+                    sendStatus("Handlebar call-end requires Android 9 or newer.")
+                }
             } catch (e: Exception) {
                 sendStatus("Handlebar call control failed: ${e.message}")
             }
