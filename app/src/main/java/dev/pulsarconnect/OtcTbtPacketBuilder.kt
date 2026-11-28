@@ -35,9 +35,10 @@ object OtcTbtPacketBuilder {
 
         var flags = 1 or ((step[0].toInt() and 1) shl 4)
         val eta = Calendar.getInstance().apply {
-            if (instruction.etaMinutes > 0) add(Calendar.MINUTE, instruction.etaMinutes)
+            if (instruction.etaHour !in 1..12 && instruction.etaMinutes > 0) add(Calendar.MINUTE, instruction.etaMinutes)
         }
-        if (eta.get(Calendar.AM_PM) == Calendar.PM) flags = flags or 0x80
+        val etaIsAm = if (instruction.etaHour in 1..12) instruction.etaIsAm else eta.get(Calendar.AM_PM) == Calendar.AM
+        if (!etaIsAm) flags = flags or 0x80
         bytes[0] = flags.toByte()
 
         var icon = instruction.maneuverOpcode.coerceIn(66, 90)
@@ -47,10 +48,9 @@ object OtcTbtPacketBuilder {
         bytes[3] = step[3]
         bytes[4] = step[2]
         bytes[5] = step[1]
-        bytes[6] = eta.get(Calendar.MINUTE).toByte()
-        var hour = eta.get(Calendar.HOUR)
-        if (hour == 0) hour = 12
-        bytes[7] = hour.toByte() // roundabout exit number remains zero unless parsed reliably
+        bytes[6] = (if (instruction.etaHour in 1..12) instruction.etaMinute else eta.get(Calendar.MINUTE)).coerceIn(0, 59).toByte()
+        val hour = if (instruction.etaHour in 1..12) instruction.etaHour else eta.get(Calendar.HOUR).let { if (it == 0) 12 else it }
+        bytes[7] = ((hour and 0x0F) or ((instruction.roundaboutExit.coerceIn(0, 8) and 0x0F) shl 4)).toByte()
 
         bytes[8] = total[4]
         bytes[9] = total[3]
