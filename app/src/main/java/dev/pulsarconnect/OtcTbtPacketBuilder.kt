@@ -10,6 +10,7 @@ import java.util.Calendar
 object OtcTbtPacketBuilder {
     const val SERVICE_UUID = "0010676e-6972-6565-6e69-676e4543544f"
     const val NAVIGATION_UUID = "0110676e-6972-6565-6e69-676e4543544f"
+    const val ALERTS_UUID = "0410676e-6972-6565-6e69-676e4543544f"
     const val FRAME_SIZE = 48
 
     fun build(instruction: NavigationInstruction): ByteArray {
@@ -53,6 +54,21 @@ object OtcTbtPacketBuilder {
         for (i in 0 until 47) checksum = (checksum + (bytes[i].toInt() and 0xFF)) and 0xFF
         bytes[47] = checksum.toByte()
         return bytes
+    }
+
+    fun buildWhatsAppAlert(sender: String): ByteArray {
+        val packet = ByteArray(44)
+        packet[0] = 2
+        val safeName = sender.replace(Regex("[^\\x20-\\x7E]"), " ").trim().take(32)
+        val name = safeName.toByteArray(StandardCharsets.US_ASCII)
+        packet[1] = name.size.toByte()
+        name.copyInto(packet, destinationOffset = 2)
+        val epoch = System.currentTimeMillis() / 1000L
+        packet[34] = ((epoch shr 24) and 0xFF).toByte()
+        packet[35] = ((epoch shr 16) and 0xFF).toByte()
+        packet[36] = ((epoch shr 8) and 0xFF).toByte()
+        packet[37] = (epoch and 0xFF).toByte()
+        return packet
     }
 
     fun stop(): ByteArray {
