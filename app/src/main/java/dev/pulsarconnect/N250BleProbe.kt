@@ -3,6 +3,7 @@ package dev.pulsarconnect
 import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.bluetooth.le.*
+import android.os.BatteryManager
 import android.content.Context
 import android.content.BroadcastReceiver
 import android.content.Intent
@@ -25,6 +26,14 @@ class N250BleProbe(
     private var gatt: BluetoothGatt? = null
     private var navigationCharacteristic: BluetoothGattCharacteristic? = null
     private var alertsCharacteristic: BluetoothGattCharacteristic? = null
+    private var generalCharacteristic: BluetoothGattCharacteristic? = null
+    private var missedCallsCharacteristic: BluetoothGattCharacteristic? = null
+    private var monitorTargets: List<BluetoothGattCharacteristic> = emptyList()
+    private var monitorIndex = 0
+    private var currentMonitorCharacteristic: BluetoothGattCharacteristic? = null
+    private var callState = OtcTbtPacketBuilder.CallState.NONE
+    private var callerName: String? = null
+    private var missedCallCount = 0
     private var pendingNavigationFrame: ByteArray? = null
     private var activeNavigationInstruction: NavigationInstruction? = null
     private val navigationStreamRunnable = object : Runnable {
@@ -49,6 +58,12 @@ class N250BleProbe(
     private var userRequestedDisconnect = false
     private var reconnectAttempt = 0
     private val reconnectRunnable = Runnable { reconnectLastDevice() }
+    private val heartbeatRunnable = object : Runnable {
+        override fun run() {
+            sendGeneralStatus()
+            handler.postDelayed(this, 5_000L)
+        }
+    }
     private val knownClassicNames = mutableMapOf<String, String>()
     private val classicDiscoveryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -145,8 +160,46 @@ class N250BleProbe(
                 if (gatt !== g) return@post
                 if (status == BluetoothGatt.GATT_SUCCESS) negotiatedMtu = mtu
                 if (negotiatedMtu >= 51) flushNavigationFrame()
-                else onStatus("Connected, but cluster MTU is too small for navigation frames ($negotiatedMtu).")
+                else onStatus("Connected with BLE MTU $negotiatedMtu. Some extended cluster packets may be unavailable.")
+                sendGeneralStatus()
             }
+        }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            handler.post {
+                val current = currentMonitorCharacteristic
+                if (current != null && current.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0) {
+                    try { g.readCharacteristic(current) } catch (_: Exception) { nextMonitorTarget(g) }
+                } else nextMonitorTarget(g)
+            }
+        }
+
+        override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+            handler.post {
+                if (status == BluetoothGatt.GATT_SUCCESS) reportCharacteristicValue(characteristic, value)
+                nextMonitorTarget(g)
+            }
+        }
+
+        @Deprecated("Deprecated in API 33")
+        override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            @Suppress("DEPRECATION")
+            val value = characteristic.value ?: byteArrayOf()
+            handler.post {
+                if (status == BluetoothGatt.GATT_SUCCESS) reportCharacteristicValue(characteristic, value)
+                nextMonitorTarget(g)
+            }
+        }
+
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            handler.post { reportCharacteristicValue(characteristic, value) }
+        }
+
+        @Deprecated("Deprecated in API 33")
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            @Suppress("DEPRECATION")
+            val value = characteristic.value ?: byteArrayOf()
+            handler.post { reportCharacteristicValue(characteristic, value) }
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
@@ -167,6 +220,8 @@ class N250BleProbe(
                 val otcService = g.getService(java.util.UUID.fromString(OtcTbtPacketBuilder.SERVICE_UUID))
                 navigationCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.NAVIGATION_UUID))
                 alertsCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.ALERTS_UUID))
+                generalCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.GENERAL_UUID))
+                missedCallsCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.MISSED_CALLS_UUID))
                 val nav = navigationCharacteristic
                 val canWriteNavigation = nav != null && (
                     nav.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 ||
@@ -200,9 +255,109 @@ class N250BleProbe(
                     }
                 }
                 onGattReport(report)
-                if (navigationCharacteristic == null) onStatus("GATT discovery complete. Navigation characteristic unavailable; no data was written.")
+                monitorTargets = g.services.flatMap { it.characteristics }
+                    .filter { characteristic ->
+                        val p = characteristic.properties
+                        p and BluetoothGattCharacteristic.PROPERTY_READ != 0 ||
+                            p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ||
+                            p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
+                    }
+                monitorIndex = 0
+                currentMonitorCharacteristic = null
+                nextMonitorTarget(g)
+                handler.removeCallbacks(heartbeatRunnable)
+                handler.postDelayed(heartbeatRunnable, 2_000L)
+                if (navigationCharacteristic == null) onStatus("GATT discovered. Navigation characteristic not found; other readable/notify features are being inspected.")
             }
         }
+    }
+
+    private fun nextMonitorTarget(g: BluetoothGatt) {
+        if (gatt !== g) return
+        if (monitorIndex >= monitorTargets.size) {
+            currentMonitorCharacteristic = null
+            onStatus("GATT monitoring ready • ${monitorTargets.size} readable/notify characteristics inspected.")
+            return
+        }
+        val characteristic = monitorTargets[monitorIndex++]
+        currentMonitorCharacteristic = characteristic
+        val p = characteristic.properties
+        val wantsNotify = p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ||
+            p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
+        if (wantsNotify) {
+            try {
+                g.setCharacteristicNotification(characteristic, true)
+                val cccd = characteristic.getDescriptor(java.util.UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
+                if (cccd != null) {
+                    val value = if (p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0)
+                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                    val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        g.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        cccd.value = value
+                        @Suppress("DEPRECATION")
+                        g.writeDescriptor(cccd)
+                    }
+                    if (started) return
+                }
+            } catch (_: Exception) { }
+        }
+        if (p and BluetoothGattCharacteristic.PROPERTY_READ != 0) {
+            try {
+                if (g.readCharacteristic(characteristic)) return
+            } catch (_: Exception) { }
+        }
+        nextMonitorTarget(g)
+    }
+
+    private fun reportCharacteristicValue(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+        val hex = value.take(48).joinToString(" ") { "%02X".format(it) }
+        val suffix = if (value.size > 48) " … (${value.size} bytes)" else " (${value.size} bytes)"
+        onGattReport(listOf("DATA ${characteristic.uuid}", "  $hex$suffix"))
+    }
+
+    private fun isWritable(characteristic: BluetoothGattCharacteristic?): Boolean {
+        if (characteristic == null) return false
+        val p = characteristic.properties
+        return p and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 ||
+            p and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0
+    }
+
+    private fun writePacket(characteristic: BluetoothGattCharacteristic?, payload: ByteArray, priority: Boolean = false) {
+        if (characteristic == null || !isWritable(characteristic)) return
+        val writeType = if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0)
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        enqueueBleWrite(characteristic, payload, writeType, priority)
+    }
+
+    private fun sendGeneralStatus() {
+        val target = generalCharacteristic ?: return
+        if (!isWritable(target)) return
+        val battery = try {
+            val manager = appContext.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+        } catch (_: Exception) { 100 }
+        if (negotiatedMtu >= 92) {
+            writePacket(target, OtcTbtPacketBuilder.buildGeneralPacket(battery, callState, callerName, missedCallCount))
+        } else if (negotiatedMtu >= 58) {
+            writePacket(target, OtcTbtPacketBuilder.buildGeneralPacket(battery, callState, callerName, missedCallCount, legacy = true))
+        }
+    }
+
+    fun updateCallState(state: OtcTbtPacketBuilder.CallState, name: String? = null) {
+        callState = state
+        callerName = name
+        sendGeneralStatus()
+    }
+
+    fun sendMissedCall(name: String, number: String = "") {
+        missedCallCount = (missedCallCount + 1).coerceAtMost(255)
+        if (negotiatedMtu >= 66) {
+            writePacket(missedCallsCharacteristic, OtcTbtPacketBuilder.buildMissedCall(name, number), priority = true)
+        }
+        sendGeneralStatus()
     }
 
     fun startScan() {
@@ -276,18 +431,13 @@ class N250BleProbe(
         handler.postDelayed(navigationStreamRunnable, 800L)
     }
 
-    fun sendWhatsAppAlert(sender: String) {
-        val currentGatt = gatt ?: return
-        val characteristic = alertsCharacteristic ?: return
+    fun sendWhatsAppAlert(sender: String) = sendMessageAlert(sender, isWhatsApp = true)
+
+    fun sendSmsAlert(sender: String) = sendMessageAlert(sender, isWhatsApp = false)
+
+    private fun sendMessageAlert(sender: String, isWhatsApp: Boolean) {
         if (negotiatedMtu < 47) return
-        val writable = characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 ||
-            characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0
-        if (!writable) return
-        val frame = OtcTbtPacketBuilder.buildWhatsAppAlert(sender)
-        val writeType = if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
-            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-        } else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        enqueueBleWrite(characteristic, frame, writeType, priority = true)
+        writePacket(alertsCharacteristic, OtcTbtPacketBuilder.buildAlert(sender, isWhatsApp), priority = true)
     }
 
     fun stopNavigation() {
@@ -365,6 +515,7 @@ class N250BleProbe(
 
     private fun closeGattOnly() {
         handler.removeCallbacks(navigationStreamRunnable)
+        handler.removeCallbacks(heartbeatRunnable)
         activeNavigationInstruction = null
         pendingNavigationFrame = null
         writeQueue.clear()
@@ -372,6 +523,11 @@ class N250BleProbe(
         handler.removeCallbacks(writeTimeoutRunnable)
         navigationCharacteristic = null
         alertsCharacteristic = null
+        generalCharacteristic = null
+        missedCallsCharacteristic = null
+        monitorTargets = emptyList()
+        monitorIndex = 0
+        currentMonitorCharacteristic = null
         negotiatedMtu = 23
         try { gatt?.disconnect(); gatt?.close() }
         catch (_: SecurityException) { }
