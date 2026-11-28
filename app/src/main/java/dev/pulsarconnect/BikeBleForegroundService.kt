@@ -49,8 +49,8 @@ class BikeBleForegroundService : Service() {
                     if (!intent.getBooleanExtra("forward", false)) return
                     val title = intent.getStringExtra("title").orEmpty()
                     when (intent.getStringExtra("source")) {
-                        "WhatsApp" -> bridge.sendWhatsAppAlert(title)
-                        "SMS" -> bridge.sendSmsAlert(title)
+                        "WhatsApp" -> bridge.sendWhatsAppAlert(listOf(title, intent.getStringExtra("body").orEmpty()).filter { it.isNotBlank() }.joinToString(": "))
+                        "SMS" -> bridge.sendSmsAlert(listOf(title, intent.getStringExtra("body").orEmpty()).filter { it.isNotBlank() }.joinToString(": "))
                     }
                 }
                 GoogleMapsNotificationListener.ACTION_CALL_STATE -> {
