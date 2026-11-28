@@ -37,6 +37,10 @@ class N250BleProbe(
     }
     private var negotiatedMtu = 23
     private var scanning = false
+    private var lastConnectedDevice: NearbyBleDevice? = null
+    private var userRequestedDisconnect = false
+    private var reconnectAttempt = 0
+    private val reconnectRunnable = Runnable { reconnectLastDevice() }
     private val knownClassicNames = mutableMapOf<String, String>()
     private val classicDiscoveryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -109,6 +113,8 @@ class N250BleProbe(
                 }
                 when (newState) {
                     BluetoothProfile.STATE_CONNECTED -> {
+                        handler.removeCallbacks(reconnectRunnable)
+                        reconnectAttempt = 0
                         onStatus("Connected. Discovering GATT services…")
                         g.discoverServices()
                     }
@@ -116,6 +122,10 @@ class N250BleProbe(
                         onStatus("Disconnected")
                         g.close()
                         if (gatt === g) gatt = null
+                        navigationCharacteristic = null
+                        alertsCharacteristic = null
+                        negotiatedMtu = 23
+                        if (!userRequestedDisconnect && lastConnectedDevice != null) scheduleReconnect()
                     }
                 }
             }
@@ -230,7 +240,12 @@ class N250BleProbe(
 
     fun connect(device: NearbyBleDevice) {
         stopScan()
-        disconnect()
+        userRequestedDisconnect = true
+        handler.removeCallbacks(reconnectRunnable)
+        closeGattOnly()
+        userRequestedDisconnect = false
+        lastConnectedDevice = device
+        reconnectAttempt = 0
         try {
             onStatus("Connecting to ${device.name}…")
             gatt = device.nativeDevice.connectGatt(
@@ -318,7 +333,7 @@ class N250BleProbe(
         }
     }
 
-    fun disconnect() {
+    private fun closeGattOnly() {
         handler.removeCallbacks(navigationStreamRunnable)
         activeNavigationInstruction = null
         pendingNavigationFrame = null
@@ -328,6 +343,36 @@ class N250BleProbe(
         try { gatt?.disconnect(); gatt?.close() }
         catch (_: SecurityException) { }
         finally { gatt = null }
+    }
+
+    private fun scheduleReconnect() {
+        handler.removeCallbacks(reconnectRunnable)
+        val delays = longArrayOf(2_000L, 5_000L, 10_000L, 20_000L, 30_000L)
+        val delay = delays[reconnectAttempt.coerceAtMost(delays.lastIndex)]
+        reconnectAttempt++
+        onStatus("Bike disconnected. Reconnecting in ${delay / 1000}s…")
+        handler.postDelayed(reconnectRunnable, delay)
+    }
+
+    private fun reconnectLastDevice() {
+        if (userRequestedDisconnect) return
+        val device = lastConnectedDevice ?: return
+        try {
+            onStatus("Reconnecting to ${device.name}…")
+            gatt = device.nativeDevice.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        } catch (e: Exception) {
+            onStatus("Reconnect failed: ${e.message}")
+            scheduleReconnect()
+        }
+    }
+
+    fun disconnect() {
+        userRequestedDisconnect = true
+        lastConnectedDevice = null
+        reconnectAttempt = 0
+        handler.removeCallbacks(reconnectRunnable)
+        closeGattOnly()
+        onStatus("Disconnected")
     }
 
     fun close() { stopScan(); disconnect() }
