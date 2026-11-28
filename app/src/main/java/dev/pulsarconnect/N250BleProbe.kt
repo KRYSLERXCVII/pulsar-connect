@@ -17,7 +17,7 @@ class N250BleProbe(
     private val onStatus: (String) -> Unit,
     private val onDevice: (NearbyBleDevice) -> Unit,
     private val onGattReport: (List<String>) -> Unit,
-    private val onDeviceName: (BluetoothDevice, String, Int) -> Unit
+    private val onDeviceName: (BluetoothDevice, String, Int, String) -> Unit
 ) {
     private val appContext = context.applicationContext
     private val adapter = (appContext.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
