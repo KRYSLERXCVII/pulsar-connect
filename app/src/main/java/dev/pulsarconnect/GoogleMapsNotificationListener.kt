@@ -18,10 +18,22 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
         val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.joinToString(" ") { it.toString() }
 
-        val parsed = GoogleMapsStepParser.parse(title, text, subText, listOfNotNull(bigText, lines).joinToString(" "))
-        val raw = listOfNotNull(title, text, subText, bigText, lines)
+        val primaryInfo = extras.getCharSequence("android.ongoingActivityNoti.primaryInfo")?.toString()
+            ?: extras.getCharSequence("android.ongoingActivityNoti.nowbarPrimaryInfo")?.toString()
+            ?: extras.getCharSequence("android.ongoingActivityNoti.chipExpandedText")?.toString()
+        val secondaryInfo = extras.getCharSequence("android.ongoingActivityNoti.secondaryInfo")?.toString()
+            ?: extras.getCharSequence("android.ongoingActivityNoti.nowbarSecondaryInfo")?.toString()
+        val parsed = GoogleMapsStepParser.parse(
+            title,
+            text ?: primaryInfo,
+            subText ?: secondaryInfo,
+            listOfNotNull(bigText, lines, primaryInfo, secondaryInfo).joinToString(" ")
+        )
+        val raw = listOfNotNull(title, text, subText, bigText, lines, primaryInfo, secondaryInfo)
             .map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString(" • ")
         val looksLikeNavigation = notification.category == Notification.CATEGORY_NAVIGATION ||
+            extras.containsKey("android.ongoingActivityNoti.primaryInfo") ||
+            extras.containsKey("android.ongoingActivityNoti.style") ||
             parsed != null || raw.contains("destination", ignoreCase = true)
 
         if (!looksLikeNavigation) return
