@@ -25,6 +25,15 @@ class N250BleProbe(
     private var gatt: BluetoothGatt? = null
     private var navigationCharacteristic: BluetoothGattCharacteristic? = null
     private var pendingNavigationFrame: ByteArray? = null
+    private var activeNavigationInstruction: NavigationInstruction? = null
+    private val navigationStreamRunnable = object : Runnable {
+        override fun run() {
+            val active = activeNavigationInstruction ?: return
+            pendingNavigationFrame = OtcTbtPacketBuilder.build(active)
+            flushNavigationFrame()
+            handler.postDelayed(this, 800L)
+        }
+    }
     private var negotiatedMtu = 23
     private var scanning = false
     private val knownClassicNames = mutableMapOf<String, String>()
@@ -233,11 +242,16 @@ class N250BleProbe(
     }
 
     fun sendNavigation(instruction: NavigationInstruction) {
+        activeNavigationInstruction = instruction
+        handler.removeCallbacks(navigationStreamRunnable)
         pendingNavigationFrame = OtcTbtPacketBuilder.build(instruction)
         flushNavigationFrame()
+        handler.postDelayed(navigationStreamRunnable, 800L)
     }
 
     fun stopNavigation() {
+        activeNavigationInstruction = null
+        handler.removeCallbacks(navigationStreamRunnable)
         pendingNavigationFrame = OtcTbtPacketBuilder.stop()
         flushNavigationFrame()
     }
@@ -277,6 +291,8 @@ class N250BleProbe(
     }
 
     fun disconnect() {
+        handler.removeCallbacks(navigationStreamRunnable)
+        activeNavigationInstruction = null
         pendingNavigationFrame = null
         navigationCharacteristic = null
         negotiatedMtu = 23
