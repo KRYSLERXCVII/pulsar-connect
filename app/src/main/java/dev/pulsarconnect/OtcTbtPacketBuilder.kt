@@ -16,11 +16,9 @@ object OtcTbtPacketBuilder {
     fun build(instruction: NavigationInstruction): ByteArray {
         val bytes = ByteArray(FRAME_SIZE)
         val stepMeters = instruction.distanceMeters.coerceAtLeast(0)
-        val totalMeters = instruction.totalDistanceMeters.coerceAtLeast(stepMeters)
+        val totalMeters = instruction.totalDistanceMeters.coerceAtLeast(0)
         val step = formatDistance(stepMeters)
         val total = formatDistance(totalMeters)
-
-        bytes[0] = ((step[0].toInt() and 1) shl 4 or 1).toByte()
         val opcode = instruction.maneuverOpcode.coerceIn(66, 90)
         bytes[1] = (if (stepMeters in 0..99 && opcode != 72) opcode + 32 else opcode).toByte()
         bytes[2] = step[4]
@@ -31,6 +29,8 @@ object OtcTbtPacketBuilder {
         val calendar = Calendar.getInstance().apply {
             if (instruction.etaMinutes > 0) add(Calendar.MINUTE, instruction.etaMinutes)
         }
+        val isAm = calendar.get(Calendar.AM_PM) == Calendar.AM
+        bytes[0] = (((step[0].toInt() and 1) shl 4) or 1 or (if (isAm) 0 else 0x80)).toByte()
         var hour = calendar.get(Calendar.HOUR)
         if (hour == 0) hour = 12
         bytes[6] = calendar.get(Calendar.MINUTE).toByte()
