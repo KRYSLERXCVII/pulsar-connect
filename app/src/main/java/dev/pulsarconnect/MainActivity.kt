@@ -7,8 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.media.session.MediaController
-import android.media.session.MediaSessionManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -50,11 +48,6 @@ class MainActivity : ComponentActivity() {
     private val navigationInstruction = mutableStateOf<NavigationInstruction?>(null)
     private val latestPhoneEvent = mutableStateOf("No recent phone or message events.")
     private val callControlsEnabled = mutableStateOf(false)
-    private val mediaTitle = mutableStateOf("No active media session")
-    private val mediaArtist = mutableStateOf("")
-    private val mediaPackage = mutableStateOf("")
-    private val mediaPlaying = mutableStateOf(false)
-    private var activeMediaController: MediaController? = null
     private var navigationReceiverRegistered = false
 
     private val navigationReceiver = object : BroadcastReceiver() {
@@ -77,7 +70,6 @@ class MainActivity : ComponentActivity() {
                     val title = intent.getStringExtra("title").orEmpty()
                     val source = intent.getStringExtra("source").orEmpty()
                     latestPhoneEvent.value = "$source • $title"
-                    refreshMediaSession()
                 }
                 GoogleMapsNotificationListener.ACTION_CALL_STATE -> {
                     val title = intent.getStringExtra("title").orEmpty()
@@ -85,13 +77,11 @@ class MainActivity : ComponentActivity() {
                     val state = OtcTbtPacketBuilder.CallState.values()
                         .firstOrNull { it.value == stateValue } ?: OtcTbtPacketBuilder.CallState.NONE
                     latestPhoneEvent.value = intent.getStringExtra("source").orEmpty() + if (title.isBlank()) "" else " • $title"
-                    refreshMediaSession()
                 }
                 GoogleMapsNotificationListener.ACTION_MISSED_CALL -> {
                     val title = intent.getStringExtra("title").orEmpty()
                     val body = intent.getStringExtra("body").orEmpty()
                     latestPhoneEvent.value = "Missed call • $title"
-                    refreshMediaSession()
                 }
                 GoogleMapsNotificationListener.ACTION_ACTIVITY_EVENT -> {
                     latestPhoneEvent.value = intent.getStringExtra("source").orEmpty() +
@@ -128,48 +118,9 @@ class MainActivity : ComponentActivity() {
         ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun refreshMediaSession() {
-        try {
-            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-            val sessions = manager.getActiveSessions(ComponentName(this, GoogleMapsNotificationListener::class.java))
-            activeMediaController = sessions.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING }
-                ?: sessions.firstOrNull()
-            val controller = activeMediaController
-            val metadata = controller?.metadata
-            mediaTitle.value = metadata?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE)
-                ?: controller?.packageName?.substringAfterLast('.') ?: "No active media session"
-            mediaArtist.value = metadata?.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
-            mediaPackage.value = controller?.packageName.orEmpty()
-            mediaPlaying.value = controller?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
-        } catch (_: SecurityException) {
-            activeMediaController = null
-            mediaTitle.value = "Enable notification access for media controls"
-            mediaArtist.value = ""
-            mediaPackage.value = ""
-            mediaPlaying.value = false
-        } catch (_: Exception) {
-            activeMediaController = null
-        }
-    }
-
-    private fun controlMedia(command: String) {
-        try {
-            val controls = activeMediaController?.transportControls ?: return
-            when (command) {
-                "play" -> controls.play()
-                "pause" -> controls.pause()
-                "toggle" -> if (mediaPlaying.value) controls.pause() else controls.play()
-                "next" -> controls.skipToNext()
-                "previous" -> controls.skipToPrevious()
-            }
-        } catch (_: Exception) { }
-        refreshMediaSession()
-    }
-
     override fun onResume() {
         super.onResume()
         refreshNotificationAccess()
-        refreshMediaSession()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -326,150 +277,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(24.dp),
-                                colors = CardDefaults.cardColors(containerColor = Panel),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(15.dp)
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Box(
-                                            modifier = Modifier.size(38.dp).background(PanelRaised, RoundedCornerShape(12.dp)),
-                                            contentAlignment = Alignment.Center
-                                        ) { Text("⌁", color = Accent, fontSize = 25.sp, fontWeight = FontWeight.Bold) }
-                                        Column {
-                                            Text("Bluetooth discovery", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                                        }
-                                    }
-                                    Text(
-                                        currentStatus,
-                                        color = statusColor,
-                                        fontSize = 13.sp,
-                                        lineHeight = 18.sp
-                                    )
-                                    Button(
-                                        onClick = {
-                                            devices.clear()
-                                            gattLines.clear()
-                                            if (hasPermissions()) probe.startScan() else launcher.launch(permissions())
-                                        },
-                                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                                        shape = RoundedCornerShape(15.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = Accent)
-                                    ) {
-                                        Text(if (isScanning) "Restart scan" else "Scan for motorcycle", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = { probe.stopScan() },
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(13.dp),
-                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                                        ) { Text("Stop scan") }
-                                        OutlinedButton(
-                                            onClick = {
-                                                startService(Intent(this@MainActivity, BikeBleForegroundService::class.java).setAction(BikeBleForegroundService.ACTION_DISCONNECT))
-                                                probe.disconnect()
-                                                gattLines.clear()
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(13.dp),
-                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                                        ) { Text("Disconnect") }
-                                    }
-                                }
-                            }
-                        }
-
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(22.dp),
-                                colors = CardDefaults.cardColors(containerColor = Panel)
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text("Navigation & alerts", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            if (hasNavigationAccess) "READY" else "SETUP",
-                                            color = if (hasNavigationAccess) Mint else Accent,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    if (!hasNavigationAccess) {
-                                        Text(
-                                            "Enable notification access for Google Maps, calls, SMS, WhatsApp and media-session controls.",
-                                            color = Muted,
-                                            fontSize = 12.sp,
-                                            lineHeight = 17.sp
-                                        )
-                                        Button(
-                                            onClick = { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
-                                            modifier = Modifier.fillMaxWidth().height(46.dp),
-                                            shape = RoundedCornerShape(13.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Accent)
-                                        ) { Text("Enable notification access", fontWeight = FontWeight.Bold) }
-                                    } else if (currentNavigation == null) {
-                                        Text(
-                                            "Google Maps directions, phone alerts and message notifications are monitored while this service is enabled.",
-                                            color = Muted,
-                                            fontSize = 12.sp,
-                                            lineHeight = 17.sp
-                                        )
-                                    } else {
-                                        Text(currentNavigation.maneuver, color = Accent, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                                        if (currentNavigation.distance.isNotBlank()) {
-                                            Text(currentNavigation.distance, color = Mint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                        }
-                                        if (currentNavigation.street.isNotBlank()) {
-                                            Text(currentNavigation.street, color = Color.White, fontSize = 14.sp)
-                                        }
-                                        if (currentNavigation.raw.isNotBlank()) {
-                                            Text(currentNavigation.raw, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(22.dp),
-                                colors = CardDefaults.cardColors(containerColor = Panel)
-                            ) {
-                                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Media controls", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                                        TextButton(onClick = { refreshMediaSession() }) { Text("Refresh", color = Mint) }
-                                    }
-                                    Text(mediaTitle.value, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(listOf(mediaArtist.value, mediaPackage.value).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { "Grant notification access to detect players" }, color = Muted, fontSize = 11.sp)
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        OutlinedButton(onClick = { controlMedia("previous") }, modifier = Modifier.weight(1f)) { Text("Previous") }
-                                        Button(onClick = { controlMedia("toggle") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text(if (mediaPlaying.value) "Pause" else "Play") }
-                                        OutlinedButton(onClick = { controlMedia("next") }, modifier = Modifier.weight(1f)) { Text("Next") }
-                                    }
-                                }
-                            }
-                        }
 
                         item {
                             Card(
