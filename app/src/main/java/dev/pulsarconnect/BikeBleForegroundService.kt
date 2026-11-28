@@ -106,7 +106,7 @@ class BikeBleForegroundService : Service() {
                 startForeground(NOTIFICATION_ID, buildNotification())
                 connect(address, name)
             }
-            null -> {
+            ACTION_RESTORE, null -> {
                 val saved = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 val address = saved.getString(EXTRA_ADDRESS, null)
                 if (!address.isNullOrBlank()) {
@@ -323,6 +323,7 @@ class BikeBleForegroundService : Service() {
 
     companion object {
         const val ACTION_CONNECT = "dev.pulsarconnect.service.CONNECT"
+        const val ACTION_RESTORE = "dev.pulsarconnect.service.RESTORE"
         const val ACTION_DISCONNECT = "dev.pulsarconnect.service.DISCONNECT"
         const val ACTION_REFRESH_CALLS = "dev.pulsarconnect.service.REFRESH_CALLS"
         const val ACTION_STATUS = "dev.pulsarconnect.service.STATUS"
