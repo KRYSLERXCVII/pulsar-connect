@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
     private val notificationAccess = mutableStateOf(false)
     private val navigationInstruction = mutableStateOf<NavigationInstruction?>(null)
     private val latestPhoneEvent = mutableStateOf("No recent phone or message events.")
+    private val callControlsEnabled = mutableStateOf(false)
     private val mediaTitle = mutableStateOf("No active media session")
     private val mediaArtist = mutableStateOf("")
     private val mediaPackage = mutableStateOf("")
@@ -108,6 +109,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshNotificationAccess() {
+        callControlsEnabled.value =
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
         val enabled = Settings.Secure.getString(
             contentResolver,
             "enabled_notification_listeners"
@@ -229,6 +233,19 @@ class MainActivity : ComponentActivity() {
             ) { result ->
                 if (result.values.all { it }) probe.startScan()
                 else status.value = "Bluetooth permissions were not granted."
+            }
+            val callPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions()
+            ) { result ->
+                val granted = result.values.all { it }
+                callControlsEnabled.value = granted
+                if (granted) {
+                    startService(Intent(this@MainActivity, BikeBleForegroundService::class.java)
+                        .setAction(BikeBleForegroundService.ACTION_REFRESH_CALLS))
+                    status.value = "Call-state monitoring and handlebar call controls enabled."
+                } else {
+                    status.value = "Call permissions not granted. Notification-based caller alerts will still work."
+                }
             }
 
             val currentStatus = status.value
@@ -463,6 +480,21 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("Phone & notification activity", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                     Text(latestPhoneEvent.value, color = Muted, fontSize = 12.sp)
+                                    if (!callControlsEnabled.value) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                callPermissionLauncher.launch(
+                                                    arrayOf(
+                                                        Manifest.permission.READ_PHONE_STATE,
+                                                        Manifest.permission.ANSWER_PHONE_CALLS
+                                                    )
+                                                )
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text("Enable handlebar call controls") }
+                                    } else {
+                                        Text("Call-state monitoring and handlebar answer/end enabled", color = Mint, fontSize = 11.sp)
+                                    }
                                 }
                             }
                         }
