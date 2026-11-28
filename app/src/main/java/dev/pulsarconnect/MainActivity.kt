@@ -235,7 +235,9 @@ class MainActivity : ComponentActivity() {
             val hasNavigationAccess = notificationAccess.value
             val currentNavigation = navigationInstruction.value
             val isConnected = currentStatus.startsWith("Connected") ||
-                currentStatus.startsWith("GATT discovery complete")
+                currentStatus.startsWith("Bike connected") ||
+                currentStatus.startsWith("GATT discovery complete") ||
+                currentStatus.startsWith("GATT monitoring ready")
             val isScanning = currentStatus.startsWith("Scanning")
             val statusColor = if (isConnected) Mint else if (isScanning) Accent else Muted
 
