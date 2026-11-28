@@ -41,6 +41,7 @@ class N250BleProbe(
     private var callState = OtcTbtPacketBuilder.CallState.NONE
     private var callerName: String? = null
     private var missedCallCount = 0
+    private val pendingAlertPackets = java.util.ArrayDeque<ByteArray>()
     private var pendingNavigationFrame: ByteArray? = null
     private var activeNavigationInstruction: NavigationInstruction? = null
     private val navigationStreamRunnable = object : Runnable {
@@ -179,7 +180,8 @@ class N250BleProbe(
                 if (gatt !== g) return@post
                 if (status == BluetoothGatt.GATT_SUCCESS) negotiatedMtu = mtu
                 if (negotiatedMtu >= 51) flushNavigationFrame()
-                else onStatus("Connected with BLE MTU $negotiatedMtu. Some extended cluster packets may be unavailable.")
+                else onStatus("Connected with BLE MTU $negotiatedMtu. Extended cluster packets may be unavailable.")
+                flushPendingAlerts()
                 sendGeneralStatus()
             }
         }
@@ -321,6 +323,8 @@ class N250BleProbe(
                     handler.postDelayed(controlPollRunnable, 700L)
                 }
                 if (navigationCharacteristic == null) onStatus("GATT discovered. Navigation characteristic not found; other readable/notify features are being inspected.")
+                if (!isWritable(alertsCharacteristic)) onStatus("Bike alert characteristic is unavailable or not writable; message alerts cannot be forwarded on this connection.")
+                flushPendingAlerts()
             }
         }
     }
@@ -520,8 +524,10 @@ class N250BleProbe(
         reconnectAttempt = 0
         try {
             onStatus("Connecting to ${device.name}…")
+            // Use autoConnect for the first connection too: if the bike is still
+            // waking up or advertising intermittently, Android keeps the request pending.
             gatt = device.nativeDevice.connectGatt(
-                appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE
+                appContext, true, gattCallback, BluetoothDevice.TRANSPORT_LE
             )
         } catch (e: SecurityException) {
             onStatus("Bluetooth connect permission missing: ${e.message}")
@@ -543,8 +549,27 @@ class N250BleProbe(
     fun sendSmsAlert(sender: String) = sendMessageAlert(sender, isWhatsApp = false)
 
     private fun sendMessageAlert(sender: String, isWhatsApp: Boolean) {
-        if (negotiatedMtu < 47) return
-        writePacket(alertsCharacteristic, OtcTbtPacketBuilder.buildAlert(sender, isWhatsApp), priority = true)
+        val characteristic = alertsCharacteristic
+        if (!isWritable(characteristic)) {
+            onStatus("Message alert received, but the bike alert characteristic is not available.")
+            return
+        }
+        val packet = OtcTbtPacketBuilder.buildAlert(sender, isWhatsApp)
+        if (negotiatedMtu < 47) {
+            while (pendingAlertPackets.size >= 8) pendingAlertPackets.removeFirst()
+            pendingAlertPackets.addLast(packet)
+            onStatus("Message alert queued until BLE packet size is negotiated (current MTU $negotiatedMtu).")
+            return
+        }
+        writePacket(characteristic, packet, priority = true)
+    }
+
+    private fun flushPendingAlerts() {
+        val characteristic = alertsCharacteristic ?: return
+        if (!isWritable(characteristic) || negotiatedMtu < 47) return
+        while (pendingAlertPackets.isNotEmpty()) {
+            writePacket(characteristic, pendingAlertPackets.removeFirst(), priority = true)
+        }
     }
 
     fun stopNavigation() {
