@@ -28,7 +28,7 @@ class BikeAutoConnectReceiver : BroadcastReceiver() {
         if (address.isNullOrBlank()) return
 
         val serviceIntent = Intent(context, BikeBleForegroundService::class.java).apply {
-            action = BikeBleForegroundService.ACTION_RESTORE
+            this.action = BikeBleForegroundService.ACTION_RESTORE
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
