@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -46,32 +48,60 @@ class MainActivity : ComponentActivity() {
     private val status = mutableStateOf("Ready — keep the motorcycle parked during testing.")
     private val notificationAccess = mutableStateOf(false)
     private val navigationInstruction = mutableStateOf<NavigationInstruction?>(null)
+    private val latestPhoneEvent = mutableStateOf("No recent phone or message events.")
+    private val mediaTitle = mutableStateOf("No active media session")
+    private val mediaArtist = mutableStateOf("")
+    private val mediaPackage = mutableStateOf("")
+    private val mediaPlaying = mutableStateOf(false)
+    private var activeMediaController: MediaController? = null
     private var navigationReceiverRegistered = false
 
     private val navigationReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == GoogleMapsNotificationListener.ACTION_WHATSAPP_ALERT) {
-                intent.getStringExtra("sender")?.let { probe.sendWhatsAppAlert(it) }
-                return
+            when (intent?.action) {
+                NavigationInstruction.ACTION_UPDATED -> {
+                    if (!intent.getBooleanExtra("active", true)) {
+                        navigationInstruction.value = null
+                        if (::probe.isInitialized) probe.stopNavigation()
+                        return
+                    }
+                    val maneuver = intent.getStringExtra("maneuver").orEmpty()
+                    val distance = intent.getStringExtra("distance").orEmpty()
+                    val street = intent.getStringExtra("street").orEmpty()
+                    val raw = intent.getStringExtra("raw").orEmpty()
+                    val parsed = GoogleMapsStepParser.parse(maneuver, distance, street, raw)
+                        ?: NavigationInstruction(maneuver, distance, street, raw)
+                    navigationInstruction.value = parsed
+                    if (::probe.isInitialized) probe.sendNavigation(parsed)
+                }
+                GoogleMapsNotificationListener.ACTION_MESSAGE_ALERT -> {
+                    val title = intent.getStringExtra("title").orEmpty()
+                    val source = intent.getStringExtra("source").orEmpty()
+                    latestPhoneEvent.value = "$source • $title"
+                    if (intent.getBooleanExtra("forward", false) && ::probe.isInitialized) {
+                        if (source == "WhatsApp") probe.sendWhatsAppAlert(title)
+                        else if (source == "SMS") probe.sendSmsAlert(title)
+                    }
+                }
+                GoogleMapsNotificationListener.ACTION_CALL_STATE -> {
+                    val title = intent.getStringExtra("title").orEmpty()
+                    val stateValue = intent.getIntExtra("callState", 0)
+                    val state = OtcTbtPacketBuilder.CallState.values()
+                        .firstOrNull { it.value == stateValue } ?: OtcTbtPacketBuilder.CallState.NONE
+                    latestPhoneEvent.value = intent.getStringExtra("source").orEmpty() + if (title.isBlank()) "" else " • $title"
+                    if (::probe.isInitialized) probe.updateCallState(state, title.takeIf { it.isNotBlank() })
+                }
+                GoogleMapsNotificationListener.ACTION_MISSED_CALL -> {
+                    val title = intent.getStringExtra("title").orEmpty()
+                    val body = intent.getStringExtra("body").orEmpty()
+                    latestPhoneEvent.value = "Missed call • $title"
+                    if (::probe.isInitialized) probe.sendMissedCall(title, body)
+                }
+                GoogleMapsNotificationListener.ACTION_ACTIVITY_EVENT -> {
+                    latestPhoneEvent.value = intent.getStringExtra("source").orEmpty() +
+                        " • " + intent.getStringExtra("title").orEmpty()
+                }
             }
-            if (intent?.action != NavigationInstruction.ACTION_UPDATED) return
-            if (!intent.getBooleanExtra("active", true)) {
-                navigationInstruction.value = null
-                if (::probe.isInitialized) probe.stopNavigation()
-                return
-            }
-            val maneuver = intent.getStringExtra("maneuver").orEmpty()
-            val distance = intent.getStringExtra("distance").orEmpty()
-            val street = intent.getStringExtra("street").orEmpty()
-            val raw = intent.getStringExtra("raw").orEmpty()
-            val parsed = GoogleMapsStepParser.parse(
-                title = maneuver,
-                text = distance,
-                subText = street,
-                bigText = raw
-            ) ?: NavigationInstruction(maneuver, distance, street, raw)
-            navigationInstruction.value = parsed
-            if (::probe.isInitialized) probe.sendNavigation(parsed)
         }
     }
 
@@ -92,15 +122,57 @@ class MainActivity : ComponentActivity() {
         ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
     }
 
+    private fun refreshMediaSession() {
+        try {
+            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val sessions = manager.getActiveSessions(ComponentName(this, GoogleMapsNotificationListener::class.java))
+            activeMediaController = sessions.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING }
+                ?: sessions.firstOrNull()
+            val controller = activeMediaController
+            val metadata = controller?.metadata
+            mediaTitle.value = metadata?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE)
+                ?: controller?.packageName?.substringAfterLast('.') ?: "No active media session"
+            mediaArtist.value = metadata?.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+            mediaPackage.value = controller?.packageName.orEmpty()
+            mediaPlaying.value = controller?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+        } catch (_: SecurityException) {
+            activeMediaController = null
+            mediaTitle.value = "Enable notification access for media controls"
+            mediaArtist.value = ""
+            mediaPackage.value = ""
+            mediaPlaying.value = false
+        } catch (_: Exception) {
+            activeMediaController = null
+        }
+    }
+
+    private fun controlMedia(command: String) {
+        try {
+            val controls = activeMediaController?.transportControls ?: return
+            when (command) {
+                "play" -> controls.play()
+                "pause" -> controls.pause()
+                "toggle" -> if (mediaPlaying.value) controls.pause() else controls.play()
+                "next" -> controls.skipToNext()
+                "previous" -> controls.skipToPrevious()
+            }
+        } catch (_: Exception) { }
+        refreshMediaSession()
+    }
+
     override fun onResume() {
         super.onResume()
         refreshNotificationAccess()
+        refreshMediaSession()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val navFilter = IntentFilter(NavigationInstruction.ACTION_UPDATED).apply {
-            addAction(GoogleMapsNotificationListener.ACTION_WHATSAPP_ALERT)
+            addAction(GoogleMapsNotificationListener.ACTION_MESSAGE_ALERT)
+            addAction(GoogleMapsNotificationListener.ACTION_CALL_STATE)
+            addAction(GoogleMapsNotificationListener.ACTION_MISSED_CALL)
+            addAction(GoogleMapsNotificationListener.ACTION_ACTIVITY_EVENT)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(navigationReceiver, navFilter, Context.RECEIVER_NOT_EXPORTED)
@@ -316,7 +388,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (!hasNavigationAccess) {
                                         Text(
-                                            "Allow notification access for Google Maps turn-by-turn directions and WhatsApp sender alerts.",
+                                            "Enable notification access for Google Maps, calls, SMS, WhatsApp and media-session controls.",
                                             color = Muted,
                                             fontSize = 12.sp,
                                             lineHeight = 17.sp
@@ -329,7 +401,7 @@ class MainActivity : ComponentActivity() {
                                         ) { Text("Enable notification access", fontWeight = FontWeight.Bold) }
                                     } else if (currentNavigation == null) {
                                         Text(
-                                            "Waiting for Google Maps navigation. WhatsApp sender alerts are forwarded when the bike alert service is available.",
+                                            "Google Maps directions, phone alerts and message notifications are monitored while this service is enabled.",
                                             color = Muted,
                                             fontSize = 12.sp,
                                             lineHeight = 17.sp
@@ -346,6 +418,41 @@ class MainActivity : ComponentActivity() {
                                             Text(currentNavigation.raw, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(22.dp),
+                                colors = CardDefaults.cardColors(containerColor = Panel)
+                            ) {
+                                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Media controls", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                        TextButton(onClick = { refreshMediaSession() }) { Text("Refresh", color = Mint) }
+                                    }
+                                    Text(mediaTitle.value, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(listOf(mediaArtist.value, mediaPackage.value).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { "Grant notification access to detect players" }, color = Muted, fontSize = 11.sp)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        OutlinedButton(onClick = { controlMedia("previous") }, modifier = Modifier.weight(1f)) { Text("Previous") }
+                                        Button(onClick = { controlMedia("toggle") }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text(if (mediaPlaying.value) "Pause" else "Play") }
+                                        OutlinedButton(onClick = { controlMedia("next") }, modifier = Modifier.weight(1f)) { Text("Next") }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = Panel)
+                            ) {
+                                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Phone & notification activity", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(latestPhoneEvent.value, color = Muted, fontSize = 12.sp)
                                 }
                             }
                         }
