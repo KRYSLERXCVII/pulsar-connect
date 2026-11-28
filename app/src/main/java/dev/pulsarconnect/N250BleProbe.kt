@@ -221,14 +221,20 @@ class N250BleProbe(
         }
 
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-            handler.post { reportCharacteristicValue(characteristic, value) }
+            handler.post {
+                if (characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID) processHandlebarBytes(value)
+                else reportCharacteristicValue(characteristic, value)
+            }
         }
 
         @Deprecated("Deprecated in API 33")
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: byteArrayOf()
-            handler.post { reportCharacteristicValue(characteristic, value) }
+            handler.post {
+                if (characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID) processHandlebarBytes(value)
+                else reportCharacteristicValue(characteristic, value)
+            }
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
@@ -293,11 +299,12 @@ class N250BleProbe(
                 onGattReport(gattReportLines.toList())
                 monitorTargets = g.services.flatMap { it.characteristics }
                     .filter { characteristic ->
-                        characteristic.uuid.toString() != OtcTbtPacketBuilder.HANDLEBAR_UUID &&
                         val p = characteristic.properties
-                        p and BluetoothGattCharacteristic.PROPERTY_READ != 0 ||
-                            p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ||
-                            p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
+                        characteristic.uuid.toString() != OtcTbtPacketBuilder.HANDLEBAR_UUID && (
+                            p and BluetoothGattCharacteristic.PROPERTY_READ != 0 ||
+                                p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ||
+                                p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
+                        )
                     }
                 monitorIndex = 0
                 currentMonitorCharacteristic = null
@@ -305,7 +312,7 @@ class N250BleProbe(
                 handler.removeCallbacks(heartbeatRunnable)
                 handler.postDelayed(heartbeatRunnable, 2_000L)
                 handler.removeCallbacks(controlPollRunnable)
-                if (buttonCharacteristic?.properties?.and(BluetoothGattCharacteristic.PROPERTY_READ) != 0) {
+                if (buttonCharacteristic?.let { it.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0 } == true) {
                     controlReadPending = false
                     handler.postDelayed(controlPollRunnable, 700L)
                 }
