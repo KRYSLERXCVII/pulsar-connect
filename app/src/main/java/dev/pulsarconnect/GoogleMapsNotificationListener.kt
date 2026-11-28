@@ -7,6 +7,17 @@ import android.content.Intent
 
 class GoogleMapsNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName == WHATSAPP_PACKAGE || sbn.packageName == WHATSAPP_BUSINESS_PACKAGE) {
+            val extras = sbn.notification?.extras ?: return
+            val sender = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                ?.takeIf { it.isNotBlank() } ?: return
+            sendBroadcast(
+                Intent(ACTION_WHATSAPP_ALERT).setPackage(packageName).apply {
+                    putExtra("sender", sender)
+                }
+            )
+            return
+        }
         if (sbn.packageName != GOOGLE_MAPS_PACKAGE) return
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
@@ -59,6 +70,9 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
     }
 
     companion object {
+        const val ACTION_WHATSAPP_ALERT = "dev.pulsarconnect.action.WHATSAPP_ALERT"
         private const val GOOGLE_MAPS_PACKAGE = "com.google.android.apps.maps"
+        private const val WHATSAPP_PACKAGE = "com.whatsapp"
+        private const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
     }
 }
