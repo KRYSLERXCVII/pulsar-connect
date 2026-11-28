@@ -78,14 +78,32 @@ class BikeBleForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_DISCONNECT -> {
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
                 probe?.disconnect()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_CONNECT -> {
+                val address = intent.getStringExtra(EXTRA_ADDRESS).orEmpty()
+                val name = intent.getStringExtra(EXTRA_NAME).orEmpty()
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(EXTRA_ADDRESS, address)
+                    .putString(EXTRA_NAME, name)
+                    .apply()
                 startForeground(NOTIFICATION_ID, buildNotification())
-                connect(intent.getStringExtra(EXTRA_ADDRESS).orEmpty(), intent.getStringExtra(EXTRA_NAME).orEmpty())
+                connect(address, name)
+            }
+            null -> {
+                val saved = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val address = saved.getString(EXTRA_ADDRESS, null)
+                if (!address.isNullOrBlank()) {
+                    startForeground(NOTIFICATION_ID, buildNotification("Restoring bike connection"))
+                    connect(address, saved.getString(EXTRA_NAME, "").orEmpty())
+                } else {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
             }
         }
         return START_STICKY
@@ -214,5 +232,6 @@ class BikeBleForegroundService : Service() {
         const val EXTRA_VALUE = "value"
         const val EXTRA_LINES = "lines"
         private const val NOTIFICATION_ID = 2501
+        private const val PREFS = "pulsar_connect_service"
     }
 }
