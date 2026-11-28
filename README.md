@@ -1,50 +1,50 @@
 # Pulsar Connect
 
-Independent Android companion application research project for the **2024+ Bajaj Pulsar N250**.
+Independent Android companion app for testing phone-to-cluster features with a Bajaj Pulsar N250.
 
-Current milestone: Phase 1 — read-only BLE discovery and GATT inspection.
+## Included in the current test build
 
-## What is in this repository
+- BLE scanning with classic Bluetooth name enrichment and device classification.
+- GATT connection, service/characteristic discovery, read operations and notification/indication monitoring.
+- Dedicated connected-device foreground service to keep the BLE session alive while the app is backgrounded.
+- Automatic reconnect attempts to the last selected motorcycle.
+- Google Maps notification parsing: maneuver, step distance, route distance when exposed, ETA and roundabout exit.
+- OTC turn-by-turn frame streaming and navigation stop frame.
+- Phone notification integration for WhatsApp, supported SMS apps, incoming/ongoing calls and missed calls.
+- OTC display packets for WhatsApp/SMS alerts, call state/general status and missed-call records when the matching writable characteristic and BLE MTU are available.
+- Media-session metadata and play/pause/previous/next controls from the app UI.
+- Live GATT diagnostics, including read values and notification payloads for media, handlebar, status and call-related characteristics when the cluster exposes them.
 
-- Native Android application scaffold (Kotlin + Jetpack Compose).
-- BLE scanner with a bounded 12-second scan window.
-- Device selection and BLE GATT connection.
-- GATT service, characteristic, property and descriptor report.
-- PulsarNav protocol research notes and N250 hardware test checklist.
-- Architecture plan for the future navigation bridge.
+## Important compatibility notes
 
-## Safety and current limitations
+The UUIDs and OTC packet formats are based on public reverse-engineered research, not an official Bajaj developer specification. The N250 hardware/firmware profile must be checked against the GATT report from the physical bike. Features are capability-gated: if the corresponding characteristic is absent, not writable/readable, or the negotiated MTU is too small, the app skips that packet.
 
-This build is a **read-only discovery probe**. It does not write characteristics or send commands to the motorcycle. Perform discovery while parked. Never write to unknown or vehicle-control characteristics.
+The app does **not** write to unknown characteristics or vehicle-control systems. Handlebar-control notifications are shown as raw diagnostic data until the exact frame meanings are validated. It does not remotely accept/reject phone calls or operate ECU, ABS, traction control, immobilizer or other vehicle functions.
 
-The UUIDs and 48-byte TBT frame described in `docs/REFERENCE_RESEARCH.md` are reverse-engineered reference leads from PulsarNav, not an official Bajaj specification and not yet verified against this particular N250 cluster.
+Google Maps and phone notifications depend on Android Notification Access. Media-session controls also require Notification Access and an active media session. Notification content is processed locally by the app.
 
-## Open in Android Studio
+## First setup
 
-1. Clone this repository.
-2. Open the repository root in Android Studio.
-3. Allow Gradle sync and install the configured Android SDK.
-4. Run the `app` configuration on an Android phone with BLE.
-5. Grant Nearby Devices permissions.
-6. Turn on the bike while parked, scan, select the candidate device and inspect GATT.
+1. Install the debug APK on the Android phone.
+2. Grant Nearby Devices/Bluetooth permissions.
+3. Enable Notification Access for Pulsar Connect in Android settings.
+4. Turn on the motorcycle and keep it stationary.
+5. Scan for devices and connect to the N250.
+6. Leave the app open for the first test so the status and GATT diagnostics are visible.
+7. Start a Google Maps route, play audio, and trigger test WhatsApp/SMS/call notifications.
 
-A Gradle wrapper has not yet been committed. If Gradle is installed locally, generate one with `gradle wrapper`.
+## One-pass hardware test
 
-## Project details
+Follow [the full test checklist](docs/ONE_PASS_TEST_PLAN.md). Record which features appear on the phone and on the cluster. A successful APK build confirms compilation only; it does not prove the motorcycle firmware accepts every reverse-engineered packet.
 
-- App name: Pulsar Connect
+## Build
+
+GitHub Actions builds the debug APK on pushes to `main` and on manual workflow dispatch. Open the Actions tab, select the latest successful **Android Debug APK** run, then download the `pulsar-connect-debug` artifact and extract the APK.
+
+## Project
+
 - Package: `dev.pulsarconnect`
-- Minimum Android version: API 26
-- Compile SDK: 35
-- Language: Kotlin
-- Bike profile: N250 2024+ (unverified until hardware discovery)
-
-## Documentation
-
-- [Reference research](docs/REFERENCE_RESEARCH.md)
-- [Phase 1 hardware test plan](docs/PHASE_1_TEST_PLAN.md)
-- [Architecture](docs/ARCHITECTURE.md)
-
-## Next milestone
-
-Collect the real bike's advertised BLE name and GATT database. Compare the discovered services with the research leads, determine the correct cluster profile, then design a safe and validated TBT-only protocol test.
+- Kotlin + Jetpack Compose
+- Minimum Android: API 26
+- Compile/target SDK: 35
+- Java: 17
