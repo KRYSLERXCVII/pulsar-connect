@@ -1,9 +1,15 @@
 package dev.pulsarconnect
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,6 +44,31 @@ class MainActivity : ComponentActivity() {
     private val devices = mutableStateListOf<NearbyBleDevice>()
     private val gattLines = mutableStateListOf<String>()
     private val status = mutableStateOf("Ready — keep the motorcycle parked during testing.")
+    private val notificationAccess = mutableStateOf(false)
+    private val navigationInstruction = mutableStateOf<NavigationInstruction?>(null)
+
+    private val navigationReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != NavigationInstruction.ACTION_UPDATED) return
+            if (!intent.getBooleanExtra("active", true)) {
+                navigationInstruction.value = null
+                return
+            }
+            val maneuver = intent.getStringExtra("maneuver").orEmpty()
+            val distance = intent.getStringExtra("distance").orEmpty()
+            val street = intent.getStringExtra("street").orEmpty()
+            val raw = intent.getStringExtra("raw").orEmpty()
+            navigationInstruction.value = NavigationInstruction(maneuver, distance, street, raw)
+        }
+    }
+
+    private fun refreshNotificationAccess() {
+        val enabled = Settings.Secure.getString(
+            contentResolver,
+            "enabled_notification_listeners"
+        ).orEmpty()
+        notificationAccess.value = enabled.contains(ComponentName(this, GoogleMapsNotificationListener::class.java).flattenToString())
+    }
 
     private fun permissions(): Array<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
@@ -46,6 +77,27 @@ class MainActivity : ComponentActivity() {
 
     private fun hasPermissions() = permissions().all {
         ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(NavigationInstruction.ACTION_UPDATED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(navigationReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(navigationReceiver, filter)
+        }
+    }
+
+    override fun onStop() {
+        try { unregisterReceiver(navigationReceiver) } catch (_: IllegalArgumentException) { }
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshNotificationAccess()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,6 +149,8 @@ class MainActivity : ComponentActivity() {
             }
 
             val currentStatus = status.value
+            val hasNavigationAccess = notificationAccess.value
+            val currentNavigation = navigationInstruction.value
             val isConnected = currentStatus.startsWith("Connected") ||
                 currentStatus.startsWith("GATT discovery complete")
             val isScanning = currentStatus.startsWith("Scanning")
@@ -225,6 +279,65 @@ class MainActivity : ComponentActivity() {
                                             shape = RoundedCornerShape(13.dp),
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
                                         ) { Text("Disconnect") }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(22.dp),
+                                colors = CardDefaults.cardColors(containerColor = Panel)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Google Maps navigation", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            if (hasNavigationAccess) "READY" else "SETUP",
+                                            color = if (hasNavigationAccess) Mint else Accent,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (!hasNavigationAccess) {
+                                        Text(
+                                            "Allow notification access to read turn instructions while Google Maps navigation is active.",
+                                            color = Muted,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp
+                                        )
+                                        Button(
+                                            onClick = { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+                                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                                            shape = RoundedCornerShape(13.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Accent)
+                                        ) { Text("Enable notification access", fontWeight = FontWeight.Bold) }
+                                    } else if (currentNavigation == null) {
+                                        Text(
+                                            "Waiting for an active Google Maps route. Start navigation in Maps to preview the next instruction here.",
+                                            color = Muted,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp
+                                        )
+                                    } else {
+                                        Text(currentNavigation.maneuver, color = Accent, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                                        if (currentNavigation.distance.isNotBlank()) {
+                                            Text(currentNavigation.distance, color = Mint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        if (currentNavigation.street.isNotBlank()) {
+                                            Text(currentNavigation.street, color = Color.White, fontSize = 14.sp)
+                                        }
+                                        if (currentNavigation.raw.isNotBlank()) {
+                                            Text(currentNavigation.raw, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
+                                        }
                                     }
                                 }
                             }
