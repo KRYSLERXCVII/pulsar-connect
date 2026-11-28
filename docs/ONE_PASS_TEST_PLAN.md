@@ -42,8 +42,11 @@ Run the first test with the motorcycle stationary, outdoors or in a ventilated a
 
 - [ ] Check track title/artist in the app.
 - [ ] Test previous, play/pause and next from Pulsar Connect.
-- [ ] Check whether the bike's handlebar controls produce changing raw data in GATT diagnostics.
-- [ ] Do not infer handlebar command meanings from raw bytes; these remain diagnostic until verified.
+- [ ] Test short press for media play/pause.
+- [ ] Test long press/reject-counter action for next track.
+- [ ] Test short press followed quickly by long press for previous track.
+- [ ] If a call is incoming, verify the app detects call-button counter changes but does not answer/reject calls automatically.
+- [ ] Check the handlebar-control characteristic data in GATT diagnostics if the controls do not respond.
 
 ## F. Bike data / GATT
 
