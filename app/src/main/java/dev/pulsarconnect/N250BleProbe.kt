@@ -23,6 +23,9 @@ class N250BleProbe(
     private val adapter = (appContext.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
     private val handler = Handler(Looper.getMainLooper())
     private var gatt: BluetoothGatt? = null
+    private var navigationCharacteristic: BluetoothGattCharacteristic? = null
+    private var pendingNavigationFrame: ByteArray? = null
+    private var negotiatedMtu = 23
     private var scanning = false
     private val knownClassicNames = mutableMapOf<String, String>()
     private val classicDiscoveryReceiver = object : BroadcastReceiver() {
@@ -108,11 +111,46 @@ class N250BleProbe(
             }
         }
 
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            handler.post {
+                if (gatt !== g) return@post
+                if (status == BluetoothGatt.GATT_SUCCESS) negotiatedMtu = mtu
+                if (negotiatedMtu >= 51) flushNavigationFrame()
+                else onStatus("Connected, but cluster MTU is too small for navigation frames ($negotiatedMtu).")
+            }
+        }
+
+        override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            handler.post {
+                if (characteristic.uuid.toString() == OtcTbtPacketBuilder.NAVIGATION_UUID) {
+                    onStatus(if (status == BluetoothGatt.GATT_SUCCESS) "Navigation frame sent to cluster." else "Navigation write failed: $status")
+                }
+            }
+        }
+
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             handler.post {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     onStatus("Service discovery failed: $status")
                     return@post
+                }
+                val otcService = g.getService(java.util.UUID.fromString(OtcTbtPacketBuilder.SERVICE_UUID))
+                navigationCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.NAVIGATION_UUID))
+                val nav = navigationCharacteristic
+                val canWriteNavigation = nav != null && (
+                    nav.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 ||
+                    nav.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0
+                )
+                if (!canWriteNavigation) {
+                    navigationCharacteristic = null
+                    onStatus("GATT discovery complete. No verified navigation write characteristic found; no data was written.")
+                } else {
+                    onStatus("Bike connected. Navigation characteristic found; negotiating BLE MTU…")
+                    try {
+                        if (!g.requestMtu(185)) onStatus("Navigation characteristic found, but MTU negotiation could not start.")
+                    } catch (e: Exception) {
+                        onStatus("MTU negotiation failed: ${e.message}")
+                    }
                 }
                 val report = mutableListOf<String>()
                 g.services.forEach { service ->
@@ -131,7 +169,7 @@ class N250BleProbe(
                     }
                 }
                 onGattReport(report)
-                onStatus("GATT discovery complete. No data was written.")
+                if (navigationCharacteristic == null) onStatus("GATT discovery complete. Navigation characteristic unavailable; no data was written.")
             }
         }
     }
@@ -194,7 +232,54 @@ class N250BleProbe(
         }
     }
 
+    fun sendNavigation(instruction: NavigationInstruction) {
+        pendingNavigationFrame = OtcTbtPacketBuilder.build(instruction)
+        flushNavigationFrame()
+    }
+
+    fun stopNavigation() {
+        pendingNavigationFrame = OtcTbtPacketBuilder.stop()
+        flushNavigationFrame()
+    }
+
+    private fun flushNavigationFrame() {
+        val currentGatt = gatt ?: return
+        val characteristic = navigationCharacteristic ?: return
+        val frame = pendingNavigationFrame ?: return
+        if (negotiatedMtu < 51) return
+        val writeType = if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        } else if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        } else {
+            onStatus("Navigation characteristic is not writable.")
+            return
+        }
+        try {
+            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                currentGatt.writeCharacteristic(characteristic, frame, writeType) == BluetoothStatusCodes.SUCCESS
+            } else {
+                characteristic.writeType = writeType
+                @Suppress("DEPRECATION")
+                characteristic.value = frame
+                @Suppress("DEPRECATION")
+                currentGatt.writeCharacteristic(characteristic)
+            }
+            if (started) {
+                pendingNavigationFrame = null
+                onStatus("Sending turn-by-turn instruction to the bike…")
+            } else {
+                onStatus("Navigation frame could not be queued by Android Bluetooth.")
+            }
+        } catch (e: Exception) {
+            onStatus("Navigation write error: ${e.message}")
+        }
+    }
+
     fun disconnect() {
+        pendingNavigationFrame = null
+        navigationCharacteristic = null
+        negotiatedMtu = 23
         try { gatt?.disconnect(); gatt?.close() }
         catch (_: SecurityException) { }
         finally { gatt = null }
