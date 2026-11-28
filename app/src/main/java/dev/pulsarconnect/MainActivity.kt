@@ -52,13 +52,21 @@ class MainActivity : ComponentActivity() {
             if (intent?.action != NavigationInstruction.ACTION_UPDATED) return
             if (!intent.getBooleanExtra("active", true)) {
                 navigationInstruction.value = null
+                if (::probe.isInitialized) probe.stopNavigation()
                 return
             }
             val maneuver = intent.getStringExtra("maneuver").orEmpty()
             val distance = intent.getStringExtra("distance").orEmpty()
             val street = intent.getStringExtra("street").orEmpty()
             val raw = intent.getStringExtra("raw").orEmpty()
-            navigationInstruction.value = NavigationInstruction(maneuver, distance, street, raw)
+            val parsed = GoogleMapsStepParser.parse(
+                title = maneuver,
+                text = distance,
+                subText = street,
+                bigText = raw
+            ) ?: NavigationInstruction(maneuver, distance, street, raw)
+            navigationInstruction.value = parsed
+            if (::probe.isInitialized) probe.sendNavigation(parsed)
         }
     }
 
