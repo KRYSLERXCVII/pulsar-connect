@@ -33,8 +33,10 @@ Run the first test with the motorcycle stationary, outdoors or in a ventilated a
 
 - [ ] Send a WhatsApp message from another phone and confirm sender alert on cluster.
 - [ ] Send an SMS using the phone's supported default SMS app and confirm sender alert on cluster.
+- [ ] Grant the optional Phone State and Answer Phone Calls permissions in Pulsar Connect.
 - [ ] Trigger an incoming call and check caller name/general status on cluster.
-- [ ] Reject/end the call normally using the phone; confirm call state clears.
+- [ ] Test handlebar short press to answer and long press to end/reject (only if you deliberately enabled those permissions); otherwise operate the call on the phone.
+- [ ] Confirm call state clears after the call ends.
 - [ ] Trigger a missed call and check whether the missed-call record appears.
 - [ ] Trigger one notification from another app and confirm it appears in the phone activity feed (other apps are not automatically sent to the cluster).
 
