@@ -43,7 +43,29 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
         }
 
         if (sbn.packageName in WHATSAPP_PACKAGES) {
-            if (title.isNotBlank()) sendEvent(ACTION_MESSAGE_ALERT, title, body, "WhatsApp", true)
+            val missedWhatsAppCall = raw.contains("missed", ignoreCase = true) &&
+                (raw.contains("voice call", ignoreCase = true) || raw.contains("video call", ignoreCase = true) ||
+                    raw.contains("call", ignoreCase = true))
+            val whatsappCall = isWhatsAppCallNotification(sbn)
+            when {
+                missedWhatsAppCall -> sendEvent(
+                    ACTION_MISSED_CALL, title.ifBlank { "Missed WhatsApp call" }, body, "WhatsApp", false
+                )
+                whatsappCall -> {
+                    val incoming = raw.contains("incoming", ignoreCase = true) ||
+                        raw.contains("calling", ignoreCase = true) ||
+                        notification.flags and Notification.FLAG_ONGOING_EVENT == 0
+                    sendEvent(
+                        ACTION_CALL_STATE,
+                        title.ifBlank { "WhatsApp call" },
+                        body,
+                        if (incoming) "Incoming WhatsApp call" else "WhatsApp call active",
+                        false,
+                        callState = if (incoming) OtcTbtPacketBuilder.CallState.INCOMING else OtcTbtPacketBuilder.CallState.ACTIVE
+                    )
+                }
+                title.isNotBlank() -> sendEvent(ACTION_MESSAGE_ALERT, title, body, "WhatsApp", true)
+            }
             return
         }
         if (sbn.packageName in SMS_PACKAGES) {
@@ -80,9 +102,10 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
                     putExtra("active", false)
                 })
             }
-            sbn.packageName in CALL_PACKAGES -> {
+            sbn.packageName in CALL_PACKAGES || (sbn.packageName in WHATSAPP_PACKAGES && isWhatsAppCallNotification(sbn)) -> {
                 val anotherCallNotification = activeNotifications?.any {
-                    it.packageName in CALL_PACKAGES && it.notification.category == Notification.CATEGORY_CALL
+                    (it.packageName in CALL_PACKAGES && it.notification.category == Notification.CATEGORY_CALL) ||
+                        (it.packageName in WHATSAPP_PACKAGES && isWhatsAppCallNotification(it))
                 } == true
                 if (!anotherCallNotification) sendEvent(
                     ACTION_CALL_STATE, "", "", "Call ended", false,
@@ -90,6 +113,24 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
                 )
             }
         }
+    }
+
+    private fun isWhatsAppCallNotification(sbn: StatusBarNotification): Boolean {
+        val notification = sbn.notification ?: return false
+        if (notification.category == Notification.CATEGORY_MISSED_CALL) return false
+        if (notification.category == Notification.CATEGORY_CALL) return true
+        val extras = notification.extras
+        val raw = listOf(
+            extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
+            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty(),
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        ).joinToString(" ")
+        if (raw.contains("missed", ignoreCase = true)) return false
+        return raw.contains("incoming voice call", ignoreCase = true) ||
+            raw.contains("incoming video call", ignoreCase = true) ||
+            raw.contains("voice call", ignoreCase = true) ||
+            raw.contains("video call", ignoreCase = true) ||
+            raw.contains("calling", ignoreCase = true)
     }
 
     private fun sendNavigation(instruction: NavigationInstruction) {
