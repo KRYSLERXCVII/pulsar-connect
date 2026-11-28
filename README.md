@@ -14,6 +14,7 @@ Independent Android companion app for testing phone-to-cluster features with a B
 - OTC display packets for WhatsApp/SMS alerts, call state/general status and missed-call records when the matching writable characteristic and BLE MTU are available.
 - Media-session metadata and play/pause/previous/next controls from the app UI.
 - Handlebar media gestures (short press = play/pause; long-press/reject counter = next; short-then-long sequence = previous) when the OTC button characteristic is readable; notification mode is also supported.
+- Optional phone-state monitoring and handlebar call answer/end actions after the user grants Android's Phone State and Answer Phone Calls permissions.
 - Live GATT diagnostics, including read values and notification payloads for media, handlebar, status and call-related characteristics when the cluster exposes them.
 - Standard BLE Battery Service level decoding when the bike exposes it.
 
@@ -21,7 +22,7 @@ Independent Android companion app for testing phone-to-cluster features with a B
 
 The UUIDs and OTC packet formats are based on public reverse-engineered research, not an official Bajaj developer specification. The N250 hardware/firmware profile must be checked against the GATT report from the physical bike. Features are capability-gated: if the corresponding characteristic is absent, not writable/readable, or the negotiated MTU is too small, the app skips that packet.
 
-The app does **not** write to unknown characteristics or vehicle-control systems. Handlebar-control notifications are shown as raw diagnostic data until the exact frame meanings are validated. Handlebar call accept/reject events are detected but the app asks the rider to handle calls on the phone; it does not remotely accept/reject calls. It does not operate ECU, ABS, traction control, immobilizer or other vehicle functions.
+The app does **not** write to unknown characteristics or vehicle-control systems. Handlebar-control notifications are shown as raw diagnostic data until the exact frame meanings are validated. Handlebar call answer/end actions are opt-in and require Android's explicit Phone State and Answer Phone Calls permissions. The app does not initiate calls automatically from notifications. It does not operate ECU, ABS, traction control, immobilizer or other vehicle functions.
 
 Google Maps and phone notifications depend on Android Notification Access. Media-session controls also require Notification Access and an active media session. Notification content is processed locally by the app.
 
