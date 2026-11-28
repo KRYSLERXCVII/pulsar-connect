@@ -306,7 +306,7 @@ class MainActivity : ComponentActivity() {
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("Google Maps navigation", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Navigation & alerts", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                                         Text(
                                             if (hasNavigationAccess) "READY" else "SETUP",
                                             color = if (hasNavigationAccess) Mint else Accent,
@@ -316,7 +316,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (!hasNavigationAccess) {
                                         Text(
-                                            "Allow notification access to read turn instructions while Google Maps navigation is active.",
+                                            "Allow notification access for Google Maps turn-by-turn directions and WhatsApp sender alerts.",
                                             color = Muted,
                                             fontSize = 12.sp,
                                             lineHeight = 17.sp
@@ -329,7 +329,7 @@ class MainActivity : ComponentActivity() {
                                         ) { Text("Enable notification access", fontWeight = FontWeight.Bold) }
                                     } else if (currentNavigation == null) {
                                         Text(
-                                            "Waiting for an active Google Maps route. Start navigation in Maps to preview the next instruction here.",
+                                            "Waiting for Google Maps navigation. WhatsApp sender alerts are forwarded when the bike alert service is available.",
                                             color = Muted,
                                             fontSize = 12.sp,
                                             lineHeight = 17.sp
