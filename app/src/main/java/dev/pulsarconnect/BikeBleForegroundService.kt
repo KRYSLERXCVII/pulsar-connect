@@ -197,6 +197,20 @@ class BikeBleForegroundService : Service() {
     }
 
     private fun dispatchMediaAction(action: String) {
+        if (action == "call_accept" || action == "call_end") {
+            try {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+                    sendStatus("Grant Answer Phone Calls permission to use handlebar call controls.")
+                    return
+                }
+                val telecom = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+                if (action == "call_accept") telecom.acceptRingingCall() else telecom.endCall()
+                sendStatus(if (action == "call_accept") "Call answered from handlebar control." else "Call ended from handlebar control.")
+            } catch (e: Exception) {
+                sendStatus("Handlebar call control failed: ${e.message}")
+            }
+            return
+        }
         try {
             val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
             val sessions = manager.getActiveSessions(ComponentName(this, GoogleMapsNotificationListener::class.java))
