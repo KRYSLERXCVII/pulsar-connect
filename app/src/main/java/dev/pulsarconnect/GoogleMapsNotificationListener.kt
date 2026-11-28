@@ -80,10 +80,15 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
                     putExtra("active", false)
                 })
             }
-            sbn.packageName in CALL_PACKAGES -> sendEvent(
-                ACTION_CALL_STATE, "", "", "Call ended", false,
-                callState = OtcTbtPacketBuilder.CallState.NONE
-            )
+            sbn.packageName in CALL_PACKAGES -> {
+                val anotherCallNotification = activeNotifications?.any {
+                    it.packageName in CALL_PACKAGES && it.notification.category == Notification.CATEGORY_CALL
+                } == true
+                if (!anotherCallNotification) sendEvent(
+                    ACTION_CALL_STATE, "", "", "Call ended", false,
+                    callState = OtcTbtPacketBuilder.CallState.NONE
+                )
+            }
         }
     }
 
