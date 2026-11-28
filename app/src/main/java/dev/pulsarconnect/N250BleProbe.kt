@@ -350,9 +350,7 @@ class N250BleProbe(
             } else if (callState == OtcTbtPacketBuilder.CallState.ACTIVE) {
                 onStatus("Handlebar call-accept button detected during an active call.")
             } else {
-                shortPressAtMs = System.currentTimeMillis()
-                onHandlebarAction("toggle")
-                onStatus("Handlebar media play/pause detected.")
+                onStatus("Mode button press ignored outside a phone call.")
             }
         }
         if (rejectCounter != oldReject) {
@@ -360,10 +358,7 @@ class N250BleProbe(
                 onHandlebarAction("call_end")
                 onStatus("Handlebar call-end button detected.")
             } else {
-                val previousTrack = System.currentTimeMillis() - shortPressAtMs in 1..1000
-                onHandlebarAction(if (previousTrack) "previous" else "next")
-                shortPressAtMs = 0L
-                onStatus(if (previousTrack) "Handlebar previous-track gesture detected." else "Handlebar next-track gesture detected.")
+                onStatus("Mode button press ignored outside a phone call.")
             }
         }
     }
