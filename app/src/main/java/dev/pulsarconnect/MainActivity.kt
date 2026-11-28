@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private val status = mutableStateOf("Ready — keep the motorcycle parked during testing.")
     private val notificationAccess = mutableStateOf(false)
     private val navigationInstruction = mutableStateOf<NavigationInstruction?>(null)
+    private var navigationReceiverRegistered = false
 
     private val navigationReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -87,22 +88,6 @@ class MainActivity : ComponentActivity() {
         ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
     }
 
-    override fun onStart() {
-        super.onStart()
-        val filter = IntentFilter(NavigationInstruction.ACTION_UPDATED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(navigationReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            registerReceiver(navigationReceiver, filter)
-        }
-    }
-
-    override fun onStop() {
-        try { unregisterReceiver(navigationReceiver) } catch (_: IllegalArgumentException) { }
-        super.onStop()
-    }
-
     override fun onResume() {
         super.onResume()
         refreshNotificationAccess()
@@ -110,6 +95,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val navFilter = IntentFilter(NavigationInstruction.ACTION_UPDATED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(navigationReceiver, navFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(navigationReceiver, navFilter)
+        }
+        navigationReceiverRegistered = true
         probe = N250BleProbe(applicationContext,
             onStatus = { runOnUiThread { status.value = it } },
             onDevice = { found -> runOnUiThread {
@@ -484,6 +477,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (navigationReceiverRegistered) {
+            try { unregisterReceiver(navigationReceiver) } catch (_: IllegalArgumentException) { }
+            navigationReceiverRegistered = false
+        }
         if (::probe.isInitialized) probe.close()
         super.onDestroy()
     }
