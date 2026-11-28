@@ -36,6 +36,14 @@ class N250BleProbe(
         }
     }
     private var negotiatedMtu = 23
+    private data class PendingBleWrite(
+        val characteristic: BluetoothGattCharacteristic,
+        val payload: ByteArray,
+        val writeType: Int
+    )
+    private val writeQueue = java.util.ArrayDeque<PendingBleWrite>()
+    private var writeInFlight = false
+    private val writeTimeoutRunnable = Runnable { finishBleWrite() }
     private var scanning = false
     private var lastConnectedDevice: NearbyBleDevice? = null
     private var userRequestedDisconnect = false
@@ -143,9 +151,10 @@ class N250BleProbe(
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             handler.post {
-                if (characteristic.uuid.toString() == OtcTbtPacketBuilder.NAVIGATION_UUID) {
-                    onStatus(if (status == BluetoothGatt.GATT_SUCCESS) "Navigation frame sent to cluster." else "Navigation write failed: $status")
+                if (characteristic.uuid.toString() == OtcTbtPacketBuilder.NAVIGATION_UUID && status != BluetoothGatt.GATT_SUCCESS) {
+                    onStatus("Navigation write failed: $status")
                 }
+                finishBleWrite()
             }
         }
 
@@ -278,19 +287,7 @@ class N250BleProbe(
         val writeType = if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
             BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         } else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                currentGatt.writeCharacteristic(characteristic, frame, writeType)
-            } else {
-                characteristic.writeType = writeType
-                @Suppress("DEPRECATION")
-                characteristic.value = frame
-                @Suppress("DEPRECATION")
-                currentGatt.writeCharacteristic(characteristic)
-            }
-        } catch (e: Exception) {
-            onStatus("WhatsApp alert write error: ${e.message}")
-        }
+        enqueueBleWrite(characteristic, frame, writeType, priority = true)
     }
 
     fun stopNavigation() {
@@ -338,6 +335,9 @@ class N250BleProbe(
         handler.removeCallbacks(navigationStreamRunnable)
         activeNavigationInstruction = null
         pendingNavigationFrame = null
+        writeQueue.clear()
+        writeInFlight = false
+        handler.removeCallbacks(writeTimeoutRunnable)
         navigationCharacteristic = null
         alertsCharacteristic = null
         negotiatedMtu = 23
