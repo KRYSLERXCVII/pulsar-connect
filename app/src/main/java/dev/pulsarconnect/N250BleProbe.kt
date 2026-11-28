@@ -659,10 +659,12 @@ class N250BleProbe(
         if (userRequestedDisconnect) return
         val device = lastConnectedDevice ?: return
         try {
-            onStatus("Reconnecting to ${device.name}…")
-            gatt = device.nativeDevice.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            onStatus("Waiting for ${device.name} to become available…")
+            // autoConnect=true lets Android's BLE stack wait for the saved peripheral
+            // and reconnect when the bike starts advertising again.
+            gatt = device.nativeDevice.connectGatt(appContext, true, gattCallback, BluetoothDevice.TRANSPORT_LE)
         } catch (e: Exception) {
-            onStatus("Reconnect failed: ${e.message}")
+            onStatus("Automatic reconnect failed: ${e.message}")
             scheduleReconnect()
         }
     }
