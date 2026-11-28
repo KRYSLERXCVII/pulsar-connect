@@ -281,6 +281,128 @@ class MainActivity : ComponentActivity() {
                         item {
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(24.dp),
+                                colors = CardDefaults.cardColors(containerColor = Panel),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(15.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Box(
+                                            modifier = Modifier.size(38.dp).background(PanelRaised, RoundedCornerShape(12.dp)),
+                                            contentAlignment = Alignment.Center
+                                        ) { Text("⌁", color = Accent, fontSize = 25.sp, fontWeight = FontWeight.Bold) }
+                                        Column {
+                                            Text("Bluetooth discovery", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                        }
+                                    }
+                                    Text(
+                                        currentStatus,
+                                        color = statusColor,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp
+                                    )
+                                    Button(
+                                        onClick = {
+                                            devices.clear()
+                                            gattLines.clear()
+                                            if (hasPermissions()) probe.startScan() else launcher.launch(permissions())
+                                        },
+                                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                                        shape = RoundedCornerShape(15.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Accent)
+                                    ) {
+                                        Text(if (isScanning) "Restart scan" else "Scan for motorcycle", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { probe.stopScan() },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(13.dp),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                                        ) { Text("Stop scan") }
+                                        OutlinedButton(
+                                            onClick = {
+                                                startService(Intent(this@MainActivity, BikeBleForegroundService::class.java).setAction(BikeBleForegroundService.ACTION_DISCONNECT))
+                                                probe.disconnect()
+                                                gattLines.clear()
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(13.dp),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                                        ) { Text("Disconnect") }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(22.dp),
+                                colors = CardDefaults.cardColors(containerColor = Panel)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Navigation & alerts", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            if (hasNavigationAccess) "READY" else "SETUP",
+                                            color = if (hasNavigationAccess) Mint else Accent,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (!hasNavigationAccess) {
+                                        Text(
+                                            "Enable notification access for Google Maps directions, calls, SMS and WhatsApp message alerts.",
+                                            color = Muted,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp
+                                        )
+                                        Button(
+                                            onClick = { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+                                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                                            shape = RoundedCornerShape(13.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Accent)
+                                        ) { Text("Enable notification access", fontWeight = FontWeight.Bold) }
+                                    } else if (currentNavigation == null) {
+                                        Text(
+                                            "Google Maps directions, phone alerts and message notifications are monitored while this service is enabled.",
+                                            color = Muted,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp
+                                        )
+                                    } else {
+                                        Text(currentNavigation.maneuver, color = Accent, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                                        if (currentNavigation.distance.isNotBlank()) {
+                                            Text(currentNavigation.distance, color = Mint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        if (currentNavigation.street.isNotBlank()) {
+                                            Text(currentNavigation.street, color = Color.White, fontSize = 14.sp)
+                                        }
+                                        if (currentNavigation.raw.isNotBlank()) {
+                                            Text(currentNavigation.raw, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(18.dp),
                                 colors = CardDefaults.cardColors(containerColor = Panel)
                             ) {
