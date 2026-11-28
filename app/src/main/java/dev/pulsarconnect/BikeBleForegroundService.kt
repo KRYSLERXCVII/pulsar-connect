@@ -20,7 +20,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.IBinder
-import android.media.session.MediaSessionManager
 
 class BikeBleForegroundService : Service() {
     private var probe: N250BleProbe? = null
@@ -197,59 +196,24 @@ class BikeBleForegroundService : Service() {
     }
 
     private fun dispatchMediaAction(action: String) {
-        if (action == "call_accept" || action == "call_end") {
-            try {
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
-                    sendStatus("Grant Answer Phone Calls permission to use handlebar call controls.")
-                    return
-                }
-                val telecom = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
-                if (action == "call_accept") {
-                    telecom.acceptRingingCall()
-                    sendStatus("Call answered from handlebar control.")
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    telecom.endCall()
-                    sendStatus("Call ended from handlebar control.")
-                } else {
-                    sendStatus("Handlebar call-end requires Android 9 or newer.")
-                }
-            } catch (e: Exception) {
-                sendStatus("Handlebar call control failed: ${e.message}")
-            }
-            return
-        }
+        if (action != "call_accept" && action != "call_end") return
         try {
-            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-            val sessions = manager.getActiveSessions(ComponentName(this, GoogleMapsNotificationListener::class.java))
-            val controller = sessions.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING }
-                ?: sessions.firstOrNull()
-            val controls = controller?.transportControls
-            if (controls == null) {
-                sendStatus("Handlebar media button detected, but no active media session is available.")
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+                sendStatus("Grant Answer Phone Calls permission to use handlebar call controls.")
                 return
             }
-            when (action) {
-                "toggle" -> if (controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) controls.pause() else controls.play()
-                "previous" -> controls.skipToPrevious()
-                "next" -> controls.skipToNext()
-                "call_accept" -> {
-                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
-                        sendStatus("Grant Answer Phone Calls permission to use handlebar call answer.")
-                        return
-                    }
-                    (getSystemService(Context.TELECOM_SERVICE) as TelecomManager).acceptRingingCall()
-                }
-                "call_end" -> {
-                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
-                        sendStatus("Grant Answer Phone Calls permission to use handlebar call end.")
-                        return
-                    }
-                    (getSystemService(Context.TELECOM_SERVICE) as TelecomManager).endCall()
-                }
+            val telecom = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+            if (action == "call_accept") {
+                telecom.acceptRingingCall()
+                sendStatus("Call answered from handlebar control.")
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                telecom.endCall()
+                sendStatus("Call ended from handlebar control.")
+            } else {
+                sendStatus("Handlebar call-end requires Android 9 or newer.")
             }
-            sendStatus("Handlebar media command sent: $action")
         } catch (e: Exception) {
-            sendStatus("Handlebar media control unavailable: ${e.message}")
+            sendStatus("Handlebar call control failed: ${e.message}")
         }
     }
 
