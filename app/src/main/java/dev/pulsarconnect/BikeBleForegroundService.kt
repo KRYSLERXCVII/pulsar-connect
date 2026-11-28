@@ -5,6 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.Manifest
+import android.content.pm.PackageManager
+import android.telecom.TelecomManager
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
+import androidx.core.content.ContextCompat
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -18,6 +25,10 @@ import android.media.session.MediaSessionManager
 class BikeBleForegroundService : Service() {
     private var probe: N250BleProbe? = null
     private var receiverRegistered = false
+    private var telephonyManager: TelephonyManager? = null
+    private var telephonyCallback: TelephonyCallback? = null
+    private var legacyPhoneStateListener: PhoneStateListener? = null
+    private var lastCallerName: String? = null
 
     private val eventReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -43,6 +54,7 @@ class BikeBleForegroundService : Service() {
                     }
                 }
                 GoogleMapsNotificationListener.ACTION_CALL_STATE -> {
+                    lastCallerName = intent.getStringExtra("title")?.takeIf { it.isNotBlank() }
                     val value = intent.getIntExtra("callState", 0)
                     val state = OtcTbtPacketBuilder.CallState.values().firstOrNull { it.value == value }
                         ?: OtcTbtPacketBuilder.CallState.NONE
@@ -130,6 +142,7 @@ class BikeBleForegroundService : Service() {
             onHandlebarAction = ::dispatchMediaAction
         )
         probe = bridge
+        registerPhoneStateMonitoring()
         bridge.connect(
             NearbyBleDevice(
                 name = name.ifBlank { "Pulsar N250" },
@@ -140,6 +153,47 @@ class BikeBleForegroundService : Service() {
                 deviceType = "Motorcycle"
             )
         )
+    }
+
+    private fun registerPhoneStateMonitoring() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            sendStatus("Phone-state permission not granted; call status will use notifications only.")
+            return
+        }
+        val manager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+        telephonyManager = manager
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (telephonyCallback != null) manager.unregisterTelephonyCallback(telephonyCallback!!)
+                val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) = onTelephonyStateChanged(state)
+                }
+                telephonyCallback = callback
+                manager.registerTelephonyCallback(mainExecutor, callback)
+            } else {
+                legacyPhoneStateListener?.let { manager.listen(it, PhoneStateListener.LISTEN_NONE) }
+                val listener = object : PhoneStateListener() {
+                    @Deprecated("Deprecated in Java")
+                    override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+                        onTelephonyStateChanged(state)
+                    }
+                }
+                legacyPhoneStateListener = listener
+                @Suppress("DEPRECATION")
+                manager.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+            }
+        } catch (e: Exception) {
+            sendStatus("Phone-state listener unavailable: ${e.message}")
+        }
+    }
+
+    private fun onTelephonyStateChanged(state: Int) {
+        val mapped = when (state) {
+            TelephonyManager.CALL_STATE_RINGING -> OtcTbtPacketBuilder.CallState.INCOMING
+            TelephonyManager.CALL_STATE_OFFHOOK -> OtcTbtPacketBuilder.CallState.ACTIVE
+            else -> OtcTbtPacketBuilder.CallState.NONE
+        }
+        probe?.updateCallState(mapped, lastCallerName ?: if (mapped == OtcTbtPacketBuilder.CallState.INCOMING) "Incoming call" else null)
     }
 
     private fun dispatchMediaAction(action: String) {
@@ -157,6 +211,20 @@ class BikeBleForegroundService : Service() {
                 "toggle" -> if (controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) controls.pause() else controls.play()
                 "previous" -> controls.skipToPrevious()
                 "next" -> controls.skipToNext()
+                "call_accept" -> {
+                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+                        sendStatus("Grant Answer Phone Calls permission to use handlebar call answer.")
+                        return
+                    }
+                    (getSystemService(Context.TELECOM_SERVICE) as TelecomManager).acceptRingingCall()
+                }
+                "call_end" -> {
+                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+                        sendStatus("Grant Answer Phone Calls permission to use handlebar call end.")
+                        return
+                    }
+                    (getSystemService(Context.TELECOM_SERVICE) as TelecomManager).endCall()
+                }
             }
             sendStatus("Handlebar media command sent: $action")
         } catch (e: Exception) {
@@ -215,6 +283,16 @@ class BikeBleForegroundService : Service() {
             try { unregisterReceiver(eventReceiver) } catch (_: Exception) { }
             receiverRegistered = false
         }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) telephonyCallback?.let { telephonyManager?.unregisterTelephonyCallback(it) }
+            else legacyPhoneStateListener?.let {
+                @Suppress("DEPRECATION")
+                telephonyManager?.listen(it, PhoneStateListener.LISTEN_NONE)
+            }
+        } catch (_: Exception) { }
+        telephonyCallback = null
+        legacyPhoneStateListener = null
+        telephonyManager = null
         probe?.close()
         probe = null
         super.onDestroy()
@@ -225,6 +303,7 @@ class BikeBleForegroundService : Service() {
     companion object {
         const val ACTION_CONNECT = "dev.pulsarconnect.service.CONNECT"
         const val ACTION_DISCONNECT = "dev.pulsarconnect.service.DISCONNECT"
+        const val ACTION_REFRESH_CALLS = "dev.pulsarconnect.service.REFRESH_CALLS"
         const val ACTION_STATUS = "dev.pulsarconnect.service.STATUS"
         const val ACTION_GATT_REPORT = "dev.pulsarconnect.service.GATT_REPORT"
         const val EXTRA_ADDRESS = "address"
