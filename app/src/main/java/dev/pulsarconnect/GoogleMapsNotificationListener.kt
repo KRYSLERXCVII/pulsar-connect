@@ -17,7 +17,11 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        val body = listOf(text, bigText).firstOrNull { it.isNotBlank() }.orEmpty()
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.map { it.toString() }?.filter { it.isNotBlank() }.orEmpty()
+        val body = listOf(text, bigText).firstOrNull { it.isNotBlank() }
+            ?: textLines.joinToString(" · ").takeIf { it.isNotBlank() }
+            ?: extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString().orEmpty()
         val raw = listOf(title, body).filter { it.isNotBlank() }.joinToString(" • ")
 
         if (sbn.packageName == GOOGLE_MAPS_PACKAGE) {
