@@ -341,7 +341,10 @@ class N250BleProbe(
         val oldReject = previous[2].toInt() and 0xFF
         if (acceptCounter != oldAccept) {
             if (callState == OtcTbtPacketBuilder.CallState.INCOMING) {
-                onStatus("Handlebar call-accept button detected. Answer the call using the phone.")
+                onHandlebarAction("call_accept")
+                onStatus("Handlebar call-accept button detected.")
+            } else if (callState == OtcTbtPacketBuilder.CallState.ACTIVE) {
+                onStatus("Handlebar call-accept button detected during an active call.")
             } else {
                 shortPressAtMs = System.currentTimeMillis()
                 onHandlebarAction("toggle")
@@ -350,7 +353,8 @@ class N250BleProbe(
         }
         if (rejectCounter != oldReject) {
             if (callState == OtcTbtPacketBuilder.CallState.INCOMING || callState == OtcTbtPacketBuilder.CallState.ACTIVE) {
-                onStatus("Handlebar call-reject button detected. End the call using the phone.")
+                onHandlebarAction("call_end")
+                onStatus("Handlebar call-end button detected.")
             } else {
                 val previousTrack = System.currentTimeMillis() - shortPressAtMs in 1..1000
                 onHandlebarAction(if (previousTrack) "previous" else "next")
