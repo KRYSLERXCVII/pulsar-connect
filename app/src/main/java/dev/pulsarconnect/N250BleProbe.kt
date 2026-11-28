@@ -320,6 +320,10 @@ class N250BleProbe(
     }
 
     private fun reportCharacteristicValue(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+        val uuid = characteristic.uuid.toString().lowercase()
+        if (uuid == "00002a19-0000-1000-8000-00805f9b34fb" && value.isNotEmpty()) {
+            onStatus("Bike battery level: ${value[0].toInt() and 0xFF}%")
+        }
         val hex = value.take(48).joinToString(" ") { "%02X".format(it) }
         val suffix = if (value.size > 48) " … (${value.size} bytes)" else " (${value.size} bytes)"
         val prefix = "DATA ${characteristic.uuid}"
