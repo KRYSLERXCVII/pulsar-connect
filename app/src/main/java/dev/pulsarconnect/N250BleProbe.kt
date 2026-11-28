@@ -24,6 +24,7 @@ class N250BleProbe(
     private val handler = Handler(Looper.getMainLooper())
     private var gatt: BluetoothGatt? = null
     private var navigationCharacteristic: BluetoothGattCharacteristic? = null
+    private var alertsCharacteristic: BluetoothGattCharacteristic? = null
     private var pendingNavigationFrame: ByteArray? = null
     private var activeNavigationInstruction: NavigationInstruction? = null
     private val navigationStreamRunnable = object : Runnable {
@@ -145,6 +146,7 @@ class N250BleProbe(
                 }
                 val otcService = g.getService(java.util.UUID.fromString(OtcTbtPacketBuilder.SERVICE_UUID))
                 navigationCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.NAVIGATION_UUID))
+                alertsCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.ALERTS_UUID))
                 val nav = navigationCharacteristic
                 val canWriteNavigation = nav != null && (
                     nav.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 ||
@@ -249,6 +251,32 @@ class N250BleProbe(
         handler.postDelayed(navigationStreamRunnable, 800L)
     }
 
+    fun sendWhatsAppAlert(sender: String) {
+        val currentGatt = gatt ?: return
+        val characteristic = alertsCharacteristic ?: return
+        if (negotiatedMtu < 47) return
+        val writable = characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 ||
+            characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0
+        if (!writable) return
+        val frame = OtcTbtPacketBuilder.buildWhatsAppAlert(sender)
+        val writeType = if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        } else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                currentGatt.writeCharacteristic(characteristic, frame, writeType)
+            } else {
+                characteristic.writeType = writeType
+                @Suppress("DEPRECATION")
+                characteristic.value = frame
+                @Suppress("DEPRECATION")
+                currentGatt.writeCharacteristic(characteristic)
+            }
+        } catch (e: Exception) {
+            onStatus("WhatsApp alert write error: ${e.message}")
+        }
+    }
+
     fun stopNavigation() {
         activeNavigationInstruction = null
         handler.removeCallbacks(navigationStreamRunnable)
@@ -295,6 +323,7 @@ class N250BleProbe(
         activeNavigationInstruction = null
         pendingNavigationFrame = null
         navigationCharacteristic = null
+        alertsCharacteristic = null
         negotiatedMtu = 23
         try { gatt?.disconnect(); gatt?.close() }
         catch (_: SecurityException) { }
