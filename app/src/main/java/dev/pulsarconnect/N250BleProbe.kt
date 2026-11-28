@@ -550,15 +550,15 @@ class N250BleProbe(
 
     private fun sendMessageAlert(sender: String, isWhatsApp: Boolean) {
         val characteristic = alertsCharacteristic
-        if (!isWritable(characteristic)) {
-            onStatus("Message alert received, but the bike alert characteristic is not available.")
-            return
-        }
         val packet = OtcTbtPacketBuilder.buildAlert(sender, isWhatsApp)
-        if (negotiatedMtu < 47) {
+        if (characteristic == null || negotiatedMtu < 47) {
             while (pendingAlertPackets.size >= 8) pendingAlertPackets.removeFirst()
             pendingAlertPackets.addLast(packet)
-            onStatus("Message alert queued until BLE packet size is negotiated (current MTU $negotiatedMtu).")
+            onStatus("Message alert queued until the bike connection and BLE packet size are ready.")
+            return
+        }
+        if (!isWritable(characteristic)) {
+            onStatus("Message alert received, but the bike alert characteristic is not writable.")
             return
         }
         writePacket(characteristic, packet, priority = true)
