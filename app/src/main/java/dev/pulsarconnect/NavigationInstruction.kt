@@ -78,7 +78,7 @@ object GoogleMapsStepParser {
             street = street,
             raw = raw,
             distanceMeters = meters,
-            totalDistanceMeters = meters,
+            totalDistanceMeters = 0,
             etaMinutes = eta,
             maneuverOpcode = opcode
         )
