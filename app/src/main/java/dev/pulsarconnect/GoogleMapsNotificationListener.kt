@@ -6,6 +6,11 @@ import android.service.notification.StatusBarNotification
 import android.content.Intent
 
 class GoogleMapsNotificationListener : NotificationListenerService() {
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        activeNotifications?.forEach { onNotificationPosted(it) }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val notification = sbn.notification ?: return
         val extras = notification.extras
@@ -51,10 +56,12 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
             when {
                 missed -> sendEvent(ACTION_MISSED_CALL, title.ifBlank { "Missed call" }, body, "Missed call", false)
                 notification.category == Notification.CATEGORY_CALL -> {
-                    val active = notification.flags and Notification.FLAG_ONGOING_EVENT != 0
+                    val incoming = raw.contains("incoming", ignoreCase = true) ||
+                        raw.contains("calling", ignoreCase = true) ||
+                        notification.flags and Notification.FLAG_ONGOING_EVENT == 0
                     sendEvent(ACTION_CALL_STATE, title.ifBlank { "Unknown caller" }, body,
-                        if (active) "Call active" else "Incoming call", false,
-                        callState = if (active) OtcTbtPacketBuilder.CallState.ACTIVE else OtcTbtPacketBuilder.CallState.INCOMING)
+                        if (incoming) "Incoming call" else "Call active", false,
+                        callState = if (incoming) OtcTbtPacketBuilder.CallState.INCOMING else OtcTbtPacketBuilder.CallState.ACTIVE)
                 }
             }
             return
