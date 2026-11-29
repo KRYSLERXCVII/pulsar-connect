@@ -38,6 +38,26 @@ class N250BleProbe(
     private var monitorIndex = 0
     private var currentMonitorCharacteristic: BluetoothGattCharacteristic? = null
     private val gattReportLines = mutableListOf<String>()
+    private val connectionEvents = java.util.ArrayDeque<String>()
+    private fun recordConnectionEvent(message: String) {
+        val timestamp = String.format("%tT", System.currentTimeMillis())
+        connectionEvents.addLast("$timestamp  $message")
+        while (connectionEvents.size > 12) connectionEvents.removeFirst()
+        publishDiagnostics()
+    }
+    private fun publishDiagnostics() {
+        val combined = buildList {
+            if (connectionEvents.isNotEmpty()) {
+                add("CONNECTION EVENTS")
+                addAll(connectionEvents)
+            }
+            if (gattReportLines.isNotEmpty()) {
+                add("GATT PROFILE")
+                addAll(gattReportLines)
+            }
+        }
+        onGattReport(combined)
+    }
     private var callState = OtcTbtPacketBuilder.CallState.NONE
     private var callerName: String? = null
     private var missedCallCount = 0
@@ -70,6 +90,7 @@ class N250BleProbe(
     // connection callback. Never let that leave the auto-reconnect loop stuck.
     private val connectionTimeoutRunnable = Runnable {
         val failedGatt = gatt ?: return@Runnable
+        recordConnectionEvent("GATT connection timed out; closing stale GATT")
         onStatus("Bike connection timed out. Closing stale connection and searching again…")
         try { failedGatt.disconnect() } catch (_: Exception) { }
         try { failedGatt.close() } catch (_: Exception) { }
@@ -169,6 +190,7 @@ class N250BleProbe(
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             handler.post {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
+                    recordConnectionEvent("GATT callback error status=$status")
                     onStatus("GATT connection error: $status")
                     g.close()
                     handler.removeCallbacks(connectionTimeoutRunnable)
@@ -183,12 +205,14 @@ class N250BleProbe(
                         handler.removeCallbacks(autoConnectFallbackRunnable)
                         waitingWithAutoConnect = false
                         stopTargetScan()
+                        recordConnectionEvent("GATT connected; starting service discovery")
                         onStatus("Bike Bluetooth connected. Discovering services…")
                         reconnectAttempt = 0
                         onStatus("Connected. Discovering GATT services…")
                         g.discoverServices()
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> {
+                        recordConnectionEvent("GATT disconnected")
                         onStatus("Disconnected")
                         handler.removeCallbacks(connectionTimeoutRunnable)
                         g.close()
@@ -283,6 +307,7 @@ class N250BleProbe(
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             handler.post {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
+                    recordConnectionEvent("Service discovery failed status=$status")
                     onStatus("Service discovery failed: $status. Retrying bike connection…")
                     handler.removeCallbacks(connectionTimeoutRunnable)
                     try { g.disconnect() } catch (_: Exception) { }
@@ -330,7 +355,7 @@ class N250BleProbe(
                     }
                 }
                 gattReportLines.addAll(report)
-                onGattReport(gattReportLines.toList())
+                recordConnectionEvent("GATT services discovered (${g.services.size} services)")
                 serviceInitializationPending = true
                 handler.removeCallbacks(postDiscoveryInitTimeoutRunnable)
                 if (needsExtendedMtu) {
@@ -633,14 +658,17 @@ class N250BleProbe(
                     if (userRequestedDisconnect || gatt != null) return@post
                     handler.removeCallbacks(autoConnectFallbackRunnable)
                     stopTargetScan()
+                    recordConnectionEvent("Saved bike advertisement detected (RSSI ${result.rssi} dBm); direct connection requested")
                     onStatus("Bike found. Connecting to ${device.name}…")
                     try {
+                        recordConnectionEvent("Calling connectGatt(autoConnect=false)")
                         gatt = result.device.connectGatt(
                             appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE
                         )
                         handler.removeCallbacks(connectionTimeoutRunnable)
                         handler.postDelayed(connectionTimeoutRunnable, 20_000L)
                     } catch (e: Exception) {
+                        recordConnectionEvent("Direct connectGatt threw: ${e.message}")
                         onStatus("Bike connection attempt failed: ${e.message}")
                         scheduleReconnect()
                     }
@@ -665,6 +693,7 @@ class N250BleProbe(
                 callback
             )
             targetScanActive = true
+            recordConnectionEvent("Active BLE scan started for saved bike address ${device.address}")
             onStatus("Scanning for ${device.name}. Android auto-connect fallback will activate if the startup signal is missed…")
             handler.removeCallbacks(autoConnectFallbackRunnable)
             handler.postDelayed(autoConnectFallbackRunnable, 15_000L)
@@ -682,6 +711,7 @@ class N250BleProbe(
         val device = targetScanDevice ?: lastConnectedDevice ?: return
         if (!targetScanActive) return
         stopTargetScan()
+        recordConnectionEvent("No saved-bike advertisement in 15s; switching to autoConnect=true")
         onStatus("Bike not seen in the initial scan. Enabling Android BLE auto-connect fallback…")
         try {
             waitingWithAutoConnect = true
@@ -693,10 +723,12 @@ class N250BleProbe(
             } else {
                 handler.removeCallbacks(connectionTimeoutRunnable)
                 handler.postDelayed(connectionTimeoutRunnable, 35_000L)
+                recordConnectionEvent("connectGatt(autoConnect=true) created; waiting up to 35s")
                 onStatus("Android BLE auto-connect is waiting for the bike. Active scan will resume if it times out…")
             }
         } catch (e: Exception) {
             waitingWithAutoConnect = false
+            recordConnectionEvent("Auto-connect fallback threw: ${e.message}")
             onStatus("Android auto-connect fallback failed: ${e.message}. Returning to active scan…")
             handler.postDelayed(targetScanRetryRunnable, 2_000L)
         }
@@ -867,6 +899,7 @@ class N250BleProbe(
         val delays = longArrayOf(2_000L, 5_000L, 10_000L, 20_000L, 30_000L)
         val delay = delays[reconnectAttempt.coerceAtMost(delays.lastIndex)]
         reconnectAttempt++
+        recordConnectionEvent("Reconnect scheduled in ${delay / 1000}s (attempt $reconnectAttempt)")
         onStatus("Bike disconnected. Searching again in ${delay / 1000}s…")
         handler.postDelayed(reconnectRunnable, delay)
     }
