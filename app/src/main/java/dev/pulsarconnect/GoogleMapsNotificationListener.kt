@@ -93,9 +93,13 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
             return
         }
 
-        // Other notification apps are shown in the app's activity feed, but not sent to the cluster.
-        if (title.isNotBlank() && notification.category != Notification.CATEGORY_SERVICE) {
-            sendEvent(ACTION_ACTIVITY_EVENT, title, body, sbn.packageName, false)
+        // Ignore unrelated notifications (YouTube, social feeds, system status, etc.).
+        // Only explicitly recognised calls and message notifications are surfaced.
+        if (notification.category == Notification.CATEGORY_MESSAGE ||
+            sbn.packageName in OTHER_MESSAGING_PACKAGES) {
+            if (title.isNotBlank() && body.isNotBlank()) {
+                sendEvent(ACTION_MESSAGE_ALERT, title, body, appLabel(sbn.packageName), true)
+            }
         }
     }
 
@@ -117,6 +121,17 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
                 )
             }
         }
+    }
+
+    private fun appLabel(packageName: String): String = when (packageName) {
+        "org.telegram.messenger" -> "Telegram"
+        "com.facebook.orca", "com.facebook.mlite" -> "Messenger"
+        "org.thoughtcrime.securesms", "com.signal" -> "Signal"
+        "com.discord" -> "Discord"
+        "com.microsoft.teams" -> "Teams"
+        "com.skype.raider" -> "Skype"
+        "com.instagram.android" -> "Instagram"
+        else -> "Message"
     }
 
     private fun isWhatsAppCallNotification(sbn: StatusBarNotification): Boolean {
@@ -176,6 +191,17 @@ class GoogleMapsNotificationListener : NotificationListenerService() {
             "com.google.android.apps.messaging",
             "com.android.mms",
             "com.samsung.android.messaging"
+        )
+        private val OTHER_MESSAGING_PACKAGES = setOf(
+            "org.telegram.messenger",
+            "com.facebook.orca",
+            "com.facebook.mlite",
+            "org.thoughtcrime.securesms",
+            "com.signal",
+            "com.discord",
+            "com.microsoft.teams",
+            "com.skype.raider",
+            "com.instagram.android"
         )
         private val CALL_PACKAGES = setOf(
             "com.google.android.dialer",
