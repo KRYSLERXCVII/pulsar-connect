@@ -66,6 +66,12 @@ class N250BleProbe(
     private var userRequestedDisconnect = false
     private var reconnectAttempt = 0
     private val reconnectRunnable = Runnable { reconnectLastDevice() }
+    private var targetScanCallback: ScanCallback? = null
+    private var targetScanDevice: NearbyBleDevice? = null
+    private var targetScanActive = false
+    private val targetScanRetryRunnable = Runnable {
+        targetScanDevice?.let { startTargetScan(it) }
+    }
     private val controlPollRunnable = object : Runnable {
         override fun run() {
             val currentGatt = gatt
@@ -158,6 +164,7 @@ class N250BleProbe(
                 when (newState) {
                     BluetoothProfile.STATE_CONNECTED -> {
                         handler.removeCallbacks(reconnectRunnable)
+                        stopTargetScan()
                         reconnectAttempt = 0
                         onStatus("Connected. Discovering GATT services…")
                         g.discoverServices()
@@ -511,24 +518,87 @@ class N250BleProbe(
 
     fun connect(device: NearbyBleDevice) {
         stopScan()
-        userRequestedDisconnect = true
-        handler.removeCallbacks(reconnectRunnable)
-        closeGattOnly()
+        stopTargetScan()
         userRequestedDisconnect = false
+        handler.removeCallbacks(reconnectRunnable)
+        handler.removeCallbacks(targetScanRetryRunnable)
+        closeGattOnly()
         lastConnectedDevice = device
         reconnectAttempt = 0
-        try {
-            onStatus("Connecting to ${device.name}…")
-            // Use autoConnect for the first connection too: if the bike is still
-            // waking up or advertising intermittently, Android keeps the request pending.
-            gatt = device.nativeDevice.connectGatt(
-                appContext, true, gattCallback, BluetoothDevice.TRANSPORT_LE
-            )
-        } catch (e: SecurityException) {
-            onStatus("Bluetooth connect permission missing: ${e.message}")
-        } catch (e: Exception) {
-            onStatus("Connect error: ${e.message}")
+        startTargetScan(device)
+    }
+
+    /**
+     * Keep a BLE scan alive in the foreground service while waiting for the saved bike.
+     * When its address advertises, connect immediately with autoConnect=false. This avoids
+     * relying solely on Android's often-delayed autoConnect callback after the bike wakes.
+     */
+    private fun startTargetScan(device: NearbyBleDevice) {
+        if (userRequestedDisconnect || gatt != null) return
+        val scanner = adapter?.bluetoothLeScanner
+        if (adapter?.isEnabled != true || scanner == null) {
+            onStatus("Bluetooth is off. Waiting to resume the bike connection…")
+            handler.removeCallbacks(targetScanRetryRunnable)
+            handler.postDelayed(targetScanRetryRunnable, 5_000L)
+            return
         }
+        stopTargetScan()
+        targetScanDevice = device
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                if (!result.device.address.equals(device.address, ignoreCase = true)) return
+                handler.post {
+                    if (userRequestedDisconnect || gatt != null) return@post
+                    stopTargetScan()
+                    onStatus("Bike found. Connecting to ${device.name}…")
+                    try {
+                        gatt = result.device.connectGatt(
+                            appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE
+                        )
+                    } catch (e: Exception) {
+                        onStatus("Bike connection attempt failed: ${e.message}")
+                        scheduleReconnect()
+                    }
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                handler.post {
+                    targetScanActive = false
+                    targetScanCallback = null
+                    onStatus("Background bike scan failed ($errorCode). Retrying…")
+                    handler.removeCallbacks(targetScanRetryRunnable)
+                    handler.postDelayed(targetScanRetryRunnable, 5_000L)
+                }
+            }
+        }
+        targetScanCallback = callback
+        try {
+            scanner.startScan(
+                null,
+                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
+                callback
+            )
+            targetScanActive = true
+            onStatus("Waiting for ${device.name} Bluetooth…")
+        } catch (e: Exception) {
+            targetScanActive = false
+            targetScanCallback = null
+            onStatus("Cannot scan for bike: ${e.message}. Retrying…")
+            handler.removeCallbacks(targetScanRetryRunnable)
+            handler.postDelayed(targetScanRetryRunnable, 5_000L)
+        }
+    }
+
+    private fun stopTargetScan() {
+        handler.removeCallbacks(targetScanRetryRunnable)
+        val callback = targetScanCallback
+        if (callback != null) {
+            try { adapter?.bluetoothLeScanner?.stopScan(callback) }
+            catch (_: Exception) { }
+        }
+        targetScanCallback = null
+        targetScanActive = false
     }
 
     fun sendNavigation(instruction: NavigationInstruction) {
@@ -667,26 +737,20 @@ class N250BleProbe(
     }
 
     private fun scheduleReconnect() {
+        if (userRequestedDisconnect) return
+        stopTargetScan()
         handler.removeCallbacks(reconnectRunnable)
         val delays = longArrayOf(2_000L, 5_000L, 10_000L, 20_000L, 30_000L)
         val delay = delays[reconnectAttempt.coerceAtMost(delays.lastIndex)]
         reconnectAttempt++
-        onStatus("Bike disconnected. Reconnecting in ${delay / 1000}s…")
+        onStatus("Bike disconnected. Searching again in ${delay / 1000}s…")
         handler.postDelayed(reconnectRunnable, delay)
     }
 
     private fun reconnectLastDevice() {
         if (userRequestedDisconnect) return
         val device = lastConnectedDevice ?: return
-        try {
-            onStatus("Waiting for ${device.name} to become available…")
-            // autoConnect=true lets Android's BLE stack wait for the saved peripheral
-            // and reconnect when the bike starts advertising again.
-            gatt = device.nativeDevice.connectGatt(appContext, true, gattCallback, BluetoothDevice.TRANSPORT_LE)
-        } catch (e: Exception) {
-            onStatus("Automatic reconnect failed: ${e.message}")
-            scheduleReconnect()
-        }
+        startTargetScan(device)
     }
 
     fun disconnect() {
@@ -694,6 +758,7 @@ class N250BleProbe(
         lastConnectedDevice = null
         reconnectAttempt = 0
         handler.removeCallbacks(reconnectRunnable)
+        stopTargetScan()
         closeGattOnly()
         onStatus("Disconnected")
     }
