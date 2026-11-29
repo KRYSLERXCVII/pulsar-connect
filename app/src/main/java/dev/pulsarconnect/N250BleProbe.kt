@@ -80,6 +80,9 @@ class N250BleProbe(
     private var targetScanCallback: ScanCallback? = null
     private var targetScanDevice: NearbyBleDevice? = null
     private var targetScanActive = false
+    private var waitingWithAutoConnect = false
+    // Use Android's BLE stack only after direct scanning has had a chance to connect.
+    private val autoConnectFallbackRunnable = Runnable { startAutoConnectFallback() }
     private val targetScanRetryRunnable = Runnable {
         targetScanDevice?.let { startTargetScan(it) }
     }
@@ -177,6 +180,8 @@ class N250BleProbe(
                 when (newState) {
                     BluetoothProfile.STATE_CONNECTED -> {
                         handler.removeCallbacks(reconnectRunnable)
+                        handler.removeCallbacks(autoConnectFallbackRunnable)
+                        waitingWithAutoConnect = false
                         stopTargetScan()
                         onStatus("Bike Bluetooth connected. Discovering services…")
                         reconnectAttempt = 0
@@ -618,12 +623,15 @@ class N250BleProbe(
             return
         }
         stopTargetScan()
+        handler.removeCallbacks(autoConnectFallbackRunnable)
+        waitingWithAutoConnect = false
         targetScanDevice = device
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 if (!result.device.address.equals(device.address, ignoreCase = true)) return
                 handler.post {
                     if (userRequestedDisconnect || gatt != null) return@post
+                    handler.removeCallbacks(autoConnectFallbackRunnable)
                     stopTargetScan()
                     onStatus("Bike found. Connecting to ${device.name}…")
                     try {
@@ -657,7 +665,9 @@ class N250BleProbe(
                 callback
             )
             targetScanActive = true
-            onStatus("Waiting for ${device.name} Bluetooth…")
+            onStatus("Scanning for ${device.name}. Android auto-connect fallback will activate if the startup signal is missed…")
+            handler.removeCallbacks(autoConnectFallbackRunnable)
+            handler.postDelayed(autoConnectFallbackRunnable, 15_000L)
         } catch (e: Exception) {
             targetScanActive = false
             targetScanCallback = null
@@ -667,8 +677,34 @@ class N250BleProbe(
         }
     }
 
+    private fun startAutoConnectFallback() {
+        if (userRequestedDisconnect || gatt != null) return
+        val device = targetScanDevice ?: lastConnectedDevice ?: return
+        if (!targetScanActive) return
+        stopTargetScan()
+        onStatus("Bike not seen in the initial scan. Enabling Android BLE auto-connect fallback…")
+        try {
+            waitingWithAutoConnect = true
+            gatt = device.nativeDevice.connectGatt(appContext, true, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            if (gatt == null) {
+                waitingWithAutoConnect = false
+                onStatus("Android auto-connect could not start. Returning to active scan…")
+                handler.postDelayed(targetScanRetryRunnable, 2_000L)
+            } else {
+                handler.removeCallbacks(connectionTimeoutRunnable)
+                handler.postDelayed(connectionTimeoutRunnable, 35_000L)
+                onStatus("Android BLE auto-connect is waiting for the bike. Active scan will resume if it times out…")
+            }
+        } catch (e: Exception) {
+            waitingWithAutoConnect = false
+            onStatus("Android auto-connect fallback failed: ${e.message}. Returning to active scan…")
+            handler.postDelayed(targetScanRetryRunnable, 2_000L)
+        }
+    }
+
     private fun stopTargetScan() {
         handler.removeCallbacks(targetScanRetryRunnable)
+        handler.removeCallbacks(autoConnectFallbackRunnable)
         val callback = targetScanCallback
         if (callback != null) {
             try { adapter?.bluetoothLeScanner?.stopScan(callback) }
@@ -846,6 +882,8 @@ class N250BleProbe(
         lastConnectedDevice = null
         reconnectAttempt = 0
         handler.removeCallbacks(reconnectRunnable)
+        handler.removeCallbacks(autoConnectFallbackRunnable)
+        waitingWithAutoConnect = false
         stopTargetScan()
         closeGattOnly()
         onStatus("Disconnected")
