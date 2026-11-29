@@ -37,6 +37,8 @@ class N250BleProbe(
     private var monitorTargets: List<BluetoothGattCharacteristic> = emptyList()
     private var monitorIndex = 0
     private var currentMonitorCharacteristic: BluetoothGattCharacteristic? = null
+    // Hold OTC display writes until GATT notification/read setup has completed.
+    private var monitoringInitializationComplete = false
     private val gattReportLines = mutableListOf<String>()
     private val connectionEvents = java.util.ArrayDeque<String>()
     private fun recordConnectionEvent(message: String) {
@@ -257,6 +259,8 @@ class N250BleProbe(
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             handler.post {
+                if (gatt !== g) return@post
+                if (status != BluetoothGatt.GATT_SUCCESS) recordConnectionEvent("CCCD descriptor write failed status=$status")
                 val current = currentMonitorCharacteristic
                 if (current != null && current.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0) {
                     try { g.readCharacteristic(current) } catch (_: Exception) { nextMonitorTarget(g) }
@@ -266,6 +270,7 @@ class N250BleProbe(
 
         override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
             handler.post {
+                if (gatt !== g) return@post
                 if (characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID) {
                     controlReadPending = false
                     if (status == BluetoothGatt.GATT_SUCCESS) processHandlebarBytes(value)
@@ -281,6 +286,7 @@ class N250BleProbe(
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: byteArrayOf()
             handler.post {
+                if (gatt !== g) return@post
                 if (characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID) {
                     controlReadPending = false
                     if (status == BluetoothGatt.GATT_SUCCESS) processHandlebarBytes(value)
@@ -293,6 +299,7 @@ class N250BleProbe(
 
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
             handler.post {
+                if (gatt !== g) return@post
                 if (characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID) processHandlebarBytes(value)
                 else reportCharacteristicValue(characteristic, value)
             }
@@ -303,6 +310,7 @@ class N250BleProbe(
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: byteArrayOf()
             handler.post {
+                if (gatt !== g) return@post
                 if (characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID) processHandlebarBytes(value)
                 else reportCharacteristicValue(characteristic, value)
             }
@@ -422,6 +430,7 @@ class N250BleProbe(
             }
         monitorIndex = 0
         currentMonitorCharacteristic = null
+        monitoringInitializationComplete = false
         nextMonitorTarget(g)
         handler.removeCallbacks(heartbeatRunnable)
         handler.postDelayed(heartbeatRunnable, 2_000L)
@@ -447,10 +456,8 @@ class N250BleProbe(
         if (!isWritable(alertsCharacteristic)) {
             onStatus("Bike alert characteristic is unavailable or not writable; message alerts cannot be forwarded on this connection.")
         }
-        flushNavigationFrame()
         resumeNavigationStreamIfReady()
-        flushPendingAlerts()
-        sendGeneralStatus()
+        // Display writes are released when monitor/subscription setup completes.
     }
 
     private fun processHandlebarBytes(data: ByteArray) {
@@ -491,7 +498,13 @@ class N250BleProbe(
         if (gatt !== g) return
         if (monitorIndex >= monitorTargets.size) {
             currentMonitorCharacteristic = null
+            monitoringInitializationComplete = true
+            recordConnectionEvent("GATT monitoring ready (${monitorTargets.size} characteristics); enabling display writes")
             onStatus("GATT monitoring ready • ${monitorTargets.size} readable/notify characteristics inspected.")
+            flushNavigationFrame()
+            flushPendingAlerts()
+            sendGeneralStatus()
+            processNextBleWrite()
             return
         }
         val characteristic = monitorTargets[monitorIndex++]
@@ -836,7 +849,9 @@ class N250BleProbe(
         writeType: Int,
         priority: Boolean = false
     ) {
-        if (characteristic.uuid.toString() == OtcTbtPacketBuilder.NAVIGATION_UUID) {
+        val uuid = characteristic.uuid.toString()
+        if (uuid == OtcTbtPacketBuilder.NAVIGATION_UUID || uuid == OtcTbtPacketBuilder.GENERAL_UUID) {
+            // Keep only the newest state frame while setup or another write is pending.
             writeQueue.removeIf { it.characteristic.uuid == characteristic.uuid }
         }
         val item = PendingBleWrite(characteristic, payload, writeType)
@@ -845,7 +860,7 @@ class N250BleProbe(
     }
 
     private fun processNextBleWrite() {
-        if (writeInFlight) return
+        if (writeInFlight || !monitoringInitializationComplete) return
         val currentGatt = gatt ?: return
         val item = writeQueue.pollFirst() ?: return
         writeInFlight = true
@@ -911,6 +926,7 @@ class N250BleProbe(
         buttonCharacteristic = null
         negotiatedMtu = 23
         serviceInitializationPending = false
+        monitoringInitializationComplete = false
         generalMtuWarningShown = false
         handler.removeCallbacks(postDiscoveryInitTimeoutRunnable)
     }
