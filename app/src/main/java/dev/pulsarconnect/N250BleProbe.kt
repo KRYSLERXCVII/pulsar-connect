@@ -66,6 +66,17 @@ class N250BleProbe(
     private var userRequestedDisconnect = false
     private var reconnectAttempt = 0
     private val reconnectRunnable = Runnable { reconnectLastDevice() }
+    // A BLE connectGatt() call can return a GATT object without ever completing the
+    // connection callback. Never let that leave the auto-reconnect loop stuck.
+    private val connectionTimeoutRunnable = Runnable {
+        val failedGatt = gatt ?: return@Runnable
+        onStatus("Bike connection timed out. Closing stale connection and searching again…")
+        try { failedGatt.disconnect() } catch (_: Exception) { }
+        try { failedGatt.close() } catch (_: Exception) { }
+        if (gatt === failedGatt) gatt = null
+        clearConnectionState()
+        if (!userRequestedDisconnect && lastConnectedDevice != null) scheduleReconnect()
+    }
     private var targetScanCallback: ScanCallback? = null
     private var targetScanDevice: NearbyBleDevice? = null
     private var targetScanActive = false
@@ -157,7 +168,9 @@ class N250BleProbe(
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     onStatus("GATT connection error: $status")
                     g.close()
+                    handler.removeCallbacks(connectionTimeoutRunnable)
                     if (gatt === g) gatt = null
+                    clearConnectionState()
                     if (!userRequestedDisconnect && lastConnectedDevice != null) scheduleReconnect()
                     return@post
                 }
@@ -165,17 +178,17 @@ class N250BleProbe(
                     BluetoothProfile.STATE_CONNECTED -> {
                         handler.removeCallbacks(reconnectRunnable)
                         stopTargetScan()
+                        onStatus("Bike Bluetooth connected. Discovering services…")
                         reconnectAttempt = 0
                         onStatus("Connected. Discovering GATT services…")
                         g.discoverServices()
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> {
                         onStatus("Disconnected")
+                        handler.removeCallbacks(connectionTimeoutRunnable)
                         g.close()
                         if (gatt === g) gatt = null
-                        navigationCharacteristic = null
-                        alertsCharacteristic = null
-                        negotiatedMtu = 23
+                        clearConnectionState()
                         if (!userRequestedDisconnect && lastConnectedDevice != null) scheduleReconnect()
                     }
                 }
@@ -258,9 +271,16 @@ class N250BleProbe(
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             handler.post {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    onStatus("Service discovery failed: $status")
+                    onStatus("Service discovery failed: $status. Retrying bike connection…")
+                    handler.removeCallbacks(connectionTimeoutRunnable)
+                    try { g.disconnect() } catch (_: Exception) { }
+                    try { g.close() } catch (_: Exception) { }
+                    if (gatt === g) gatt = null
+                    clearConnectionState()
+                    if (!userRequestedDisconnect && lastConnectedDevice != null) scheduleReconnect()
                     return@post
                 }
+                handler.removeCallbacks(connectionTimeoutRunnable)
                 val otcService = g.getService(java.util.UUID.fromString(OtcTbtPacketBuilder.SERVICE_UUID))
                 navigationCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.NAVIGATION_UUID))
                 alertsCharacteristic = otcService?.getCharacteristic(java.util.UUID.fromString(OtcTbtPacketBuilder.ALERTS_UUID))
@@ -555,6 +575,8 @@ class N250BleProbe(
                         gatt = result.device.connectGatt(
                             appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE
                         )
+                        handler.removeCallbacks(connectionTimeoutRunnable)
+                        handler.postDelayed(connectionTimeoutRunnable, 20_000L)
                     } catch (e: Exception) {
                         onStatus("Bike connection attempt failed: ${e.message}")
                         scheduleReconnect()
@@ -710,7 +732,17 @@ class N250BleProbe(
         processNextBleWrite()
     }
 
+    private fun clearConnectionState() {
+        navigationCharacteristic = null
+        alertsCharacteristic = null
+        generalCharacteristic = null
+        missedCallsCharacteristic = null
+        buttonCharacteristic = null
+        negotiatedMtu = 23
+    }
+
     private fun closeGattOnly() {
+        handler.removeCallbacks(connectionTimeoutRunnable)
         handler.removeCallbacks(navigationStreamRunnable)
         handler.removeCallbacks(heartbeatRunnable)
         handler.removeCallbacks(controlPollRunnable)
@@ -722,11 +754,7 @@ class N250BleProbe(
         writeQueue.clear()
         writeInFlight = false
         handler.removeCallbacks(writeTimeoutRunnable)
-        navigationCharacteristic = null
-        alertsCharacteristic = null
-        generalCharacteristic = null
-        missedCallsCharacteristic = null
-        buttonCharacteristic = null
+        clearConnectionState()
         monitorTargets = emptyList()
         monitorIndex = 0
         currentMonitorCharacteristic = null
