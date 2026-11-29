@@ -67,6 +67,7 @@ class N250BleProbe(
     private val navigationStreamRunnable = object : Runnable {
         override fun run() {
             val active = activeNavigationInstruction ?: return
+            if (!isNavigationReady()) return
             pendingNavigationFrame = OtcTbtPacketBuilder.build(active)
             flushNavigationFrame()
             handler.postDelayed(this, 800L)
@@ -80,7 +81,15 @@ class N250BleProbe(
     )
     private val writeQueue = java.util.ArrayDeque<PendingBleWrite>()
     private var writeInFlight = false
-    private val writeTimeoutRunnable = Runnable { finishBleWrite() }
+    private var activeWriteGatt: BluetoothGatt? = null
+    private var activeWriteCharacteristic: BluetoothGattCharacteristic? = null
+    private val writeTimeoutRunnable = Runnable {
+        val expectedGatt = activeWriteGatt
+        val expectedCharacteristic = activeWriteCharacteristic
+        if (expectedGatt != null && expectedCharacteristic != null) {
+            finishBleWrite(expectedGatt, expectedCharacteristic)
+        }
+    }
     private var scanning = false
     private var lastConnectedDevice: NearbyBleDevice? = null
     private var userRequestedDisconnect = false
@@ -189,6 +198,10 @@ class N250BleProbe(
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             handler.post {
+                if (gatt !== g) {
+                    try { g.close() } catch (_: Exception) { }
+                    return@post
+                }
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     recordConnectionEvent("GATT callback error status=$status")
                     onStatus("GATT connection error: $status")
@@ -297,15 +310,18 @@ class N250BleProbe(
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             handler.post {
+                // Ignore callbacks from an old GATT session or a write that already timed out.
+                if (gatt !== g || activeWriteGatt !== g || activeWriteCharacteristic !== characteristic) return@post
                 if (characteristic.uuid.toString() == OtcTbtPacketBuilder.NAVIGATION_UUID && status != BluetoothGatt.GATT_SUCCESS) {
                     onStatus("Navigation write failed: $status")
                 }
-                finishBleWrite()
+                finishBleWrite(g, characteristic)
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             handler.post {
+                if (gatt !== g) return@post
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     recordConnectionEvent("Service discovery failed status=$status")
                     onStatus("Service discovery failed: $status. Retrying bike connection…")
@@ -432,6 +448,7 @@ class N250BleProbe(
             onStatus("Bike alert characteristic is unavailable or not writable; message alerts cannot be forwarded on this connection.")
         }
         flushNavigationFrame()
+        resumeNavigationStreamIfReady()
         flushPendingAlerts()
         sendGeneralStatus()
     }
@@ -748,9 +765,17 @@ class N250BleProbe(
 
     fun sendNavigation(instruction: NavigationInstruction) {
         activeNavigationInstruction = instruction
-        handler.removeCallbacks(navigationStreamRunnable)
         pendingNavigationFrame = OtcTbtPacketBuilder.build(instruction)
         flushNavigationFrame()
+        resumeNavigationStreamIfReady()
+    }
+
+    private fun isNavigationReady(): Boolean =
+        gatt != null && navigationCharacteristic != null && negotiatedMtu >= 51 && !serviceInitializationPending
+
+    private fun resumeNavigationStreamIfReady() {
+        if (!isNavigationReady() || activeNavigationInstruction == null) return
+        handler.removeCallbacks(navigationStreamRunnable)
         handler.postDelayed(navigationStreamRunnable, 800L)
     }
 
@@ -824,6 +849,8 @@ class N250BleProbe(
         val currentGatt = gatt ?: return
         val item = writeQueue.pollFirst() ?: return
         writeInFlight = true
+        activeWriteGatt = currentGatt
+        activeWriteCharacteristic = item.characteristic
         handler.removeCallbacks(writeTimeoutRunnable)
         try {
             val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -837,25 +864,46 @@ class N250BleProbe(
             }
             if (!started) {
                 onStatus("Bluetooth write could not be queued.")
-                finishBleWrite()
+                finishBleWrite(currentGatt, item.characteristic)
             } else {
                 val timeout = if (item.writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) 140L else 1500L
                 handler.postDelayed(writeTimeoutRunnable, timeout)
             }
         } catch (e: Exception) {
             onStatus("Bluetooth write error: ${e.message}")
-            finishBleWrite()
+            finishBleWrite(currentGatt, item.characteristic)
         }
     }
 
-    private fun finishBleWrite() {
+    private fun finishBleWrite(
+        expectedGatt: BluetoothGatt,
+        expectedCharacteristic: BluetoothGattCharacteristic
+    ) {
+        if (!writeInFlight || activeWriteGatt !== expectedGatt ||
+            activeWriteCharacteristic !== expectedCharacteristic) return
         handler.removeCallbacks(writeTimeoutRunnable)
-        if (!writeInFlight) return
         writeInFlight = false
+        activeWriteGatt = null
+        activeWriteCharacteristic = null
         processNextBleWrite()
     }
 
+    private fun resetBleWriteQueue() {
+        handler.removeCallbacks(writeTimeoutRunnable)
+        writeQueue.clear()
+        writeInFlight = false
+        activeWriteGatt = null
+        activeWriteCharacteristic = null
+    }
+
     private fun clearConnectionState() {
+        // A queued characteristic belongs to the GATT instance that discovered it.
+        // Never carry those writes into a newly connected session.
+        resetBleWriteQueue()
+        handler.removeCallbacks(navigationStreamRunnable)
+        if (activeNavigationInstruction != null) {
+            pendingNavigationFrame = OtcTbtPacketBuilder.build(activeNavigationInstruction!!)
+        }
         navigationCharacteristic = null
         alertsCharacteristic = null
         generalCharacteristic = null
@@ -879,9 +927,7 @@ class N250BleProbe(
         controlBootstrapped = false
         activeNavigationInstruction = null
         pendingNavigationFrame = null
-        writeQueue.clear()
-        writeInFlight = false
-        handler.removeCallbacks(writeTimeoutRunnable)
+        resetBleWriteQueue()
         clearConnectionState()
         monitorTargets = emptyList()
         monitorIndex = 0
