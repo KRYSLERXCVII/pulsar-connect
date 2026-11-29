@@ -227,6 +227,8 @@ class MainActivity : ComponentActivity() {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
                             .background(
                                 Brush.verticalGradient(
                                     listOf(Color(0xFF171C27), Ink, Ink)
