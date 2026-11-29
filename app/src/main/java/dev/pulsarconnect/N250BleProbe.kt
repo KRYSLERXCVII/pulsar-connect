@@ -198,9 +198,16 @@ class N250BleProbe(
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             handler.post {
                 if (gatt !== g) return@post
-                if (status == BluetoothGatt.GATT_SUCCESS) negotiatedMtu = mtu
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    negotiatedMtu = mtu
+                    onStatus("Bike BLE MTU negotiated: $mtu bytes.")
+                } else {
+                    onStatus("Bike BLE MTU negotiation failed ($status); using MTU $negotiatedMtu.")
+                }
+                handler.removeCallbacks(postDiscoveryInitTimeoutRunnable)
+                if (serviceInitializationPending) beginPostDiscoveryInitialization(g)
                 if (negotiatedMtu >= 51) flushNavigationFrame()
-                else onStatus("Connected with BLE MTU $negotiatedMtu. Extended cluster packets may be unavailable.")
+                else onStatus("Connected with BLE MTU $negotiatedMtu. Navigation packets cannot be sent.")
                 flushPendingAlerts()
                 sendGeneralStatus()
             }
@@ -300,13 +307,6 @@ class N250BleProbe(
                 }
                 val needsExtendedMtu = isWritable(alertsCharacteristic) || isWritable(generalCharacteristic) ||
                     isWritable(missedCallsCharacteristic) || canWriteNavigation
-                if (needsExtendedMtu) {
-                    try {
-                        if (!g.requestMtu(185)) onStatus("MTU negotiation could not start; extended packet features may be limited.")
-                    } catch (e: Exception) {
-                        onStatus("MTU negotiation failed: ${e.message}")
-                    }
-                }
                 val report = mutableListOf<String>()
                 gattReportLines.clear()
                 g.services.forEach { service ->
@@ -326,34 +326,84 @@ class N250BleProbe(
                 }
                 gattReportLines.addAll(report)
                 onGattReport(gattReportLines.toList())
-                monitorTargets = g.services.flatMap { it.characteristics }
-                    .filter { characteristic ->
-                        val p = characteristic.properties
-                        val isHandlebar = characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID
-                        val supportsEvents = p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ||
-                            p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
-                        val supportsRead = p and BluetoothGattCharacteristic.PROPERTY_READ != 0
-                        (!isHandlebar || supportsEvents) && (supportsRead || supportsEvents)
+                serviceInitializationPending = true
+                handler.removeCallbacks(postDiscoveryInitTimeoutRunnable)
+                if (needsExtendedMtu) {
+                    try {
+                        if (g.requestMtu(185)) {
+                            onStatus("Requesting extended BLE MTU before initializing bike display features…")
+                            handler.postDelayed(postDiscoveryInitTimeoutRunnable, 4_000L)
+                        } else {
+                            onStatus("MTU request was rejected by Android; continuing with MTU $negotiatedMtu.")
+                            beginPostDiscoveryInitialization(g)
+                        }
+                    } catch (e: Exception) {
+                        onStatus("MTU request failed: ${e.message}. Continuing with MTU $negotiatedMtu.")
+                        beginPostDiscoveryInitialization(g)
                     }
-                monitorIndex = 0
-                currentMonitorCharacteristic = null
-                nextMonitorTarget(g)
-                handler.removeCallbacks(heartbeatRunnable)
-                handler.postDelayed(heartbeatRunnable, 2_000L)
-                handler.removeCallbacks(controlPollRunnable)
-                if (buttonCharacteristic?.let {
-                        it.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0 &&
-                            it.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0 &&
-                            it.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE == 0
-                    } == true) {
-                    controlReadPending = false
-                    handler.postDelayed(controlPollRunnable, 700L)
+                } else {
+                    beginPostDiscoveryInitialization(g)
                 }
-                if (navigationCharacteristic == null) onStatus("GATT discovered. Navigation characteristic not found; other readable/notify features are being inspected.")
-                if (!isWritable(alertsCharacteristic)) onStatus("Bike alert characteristic is unavailable or not writable; message alerts cannot be forwarded on this connection.")
-                flushPendingAlerts()
             }
         }
+    }
+
+    // MTU negotiation is a GATT operation. Start notification subscriptions and
+    // diagnostic reads only after its callback (or a bounded timeout), rather than
+    // competing with it immediately after service discovery.
+    private var serviceInitializationPending = false
+    private var generalMtuWarningShown = false
+    private val postDiscoveryInitTimeoutRunnable = Runnable {
+        val current = gatt ?: return@Runnable
+        if (serviceInitializationPending) {
+            onStatus("MTU negotiation timed out. Continuing initialization with MTU $negotiatedMtu.")
+            beginPostDiscoveryInitialization(current)
+        }
+    }
+
+    private fun beginPostDiscoveryInitialization(g: BluetoothGatt) {
+        if (gatt !== g || !serviceInitializationPending) return
+        serviceInitializationPending = false
+        onStatus("Initializing bike display features (MTU $negotiatedMtu)…")
+        monitorTargets = g.services.flatMap { it.characteristics }
+            .filter { characteristic ->
+                val p = characteristic.properties
+                val isHandlebar = characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID
+                val supportsEvents = p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ||
+                    p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
+                val supportsRead = p and BluetoothGattCharacteristic.PROPERTY_READ != 0
+                (!isHandlebar || supportsEvents) && (supportsRead || supportsEvents)
+            }
+        monitorIndex = 0
+        currentMonitorCharacteristic = null
+        nextMonitorTarget(g)
+        handler.removeCallbacks(heartbeatRunnable)
+        handler.postDelayed(heartbeatRunnable, 2_000L)
+        handler.removeCallbacks(controlPollRunnable)
+        if (buttonCharacteristic?.let {
+                it.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0 &&
+                    it.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0 &&
+                    it.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE == 0
+            } == true) {
+            controlReadPending = false
+            handler.postDelayed(controlPollRunnable, 700L)
+        }
+        if (navigationCharacteristic == null) {
+            onStatus("GATT discovered, but no writable navigation characteristic was found.")
+        } else {
+            onStatus("Navigation characteristic ready; negotiated MTU is $negotiatedMtu.")
+        }
+        if (!isWritable(generalCharacteristic)) {
+            onStatus("General-status characteristic is missing or not writable; bike status/battery icon may stay unavailable.")
+        } else if (negotiatedMtu < 58) {
+            onStatus("General-status packet needs MTU 58 or higher; current MTU is $negotiatedMtu.")
+        }
+        if (!isWritable(alertsCharacteristic)) {
+            onStatus("Bike alert characteristic is unavailable or not writable; message alerts cannot be forwarded on this connection.")
+        }
+        flushNavigationFrame()
+        flushPendingAlerts()
+        sendGeneralStatus()
     }
 
     private fun processHandlebarBytes(data: ByteArray) {
@@ -473,9 +523,14 @@ class N250BleProbe(
             manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
         } catch (_: Exception) { 100 }
         if (negotiatedMtu >= 92) {
+            generalMtuWarningShown = false
             writePacket(target, OtcTbtPacketBuilder.buildGeneralPacket(battery, callState, callerName, missedCallCount))
         } else if (negotiatedMtu >= 58) {
+            generalMtuWarningShown = false
             writePacket(target, OtcTbtPacketBuilder.buildGeneralPacket(battery, callState, callerName, missedCallCount, legacy = true))
+        } else if (!generalMtuWarningShown) {
+            generalMtuWarningShown = true
+            onStatus("Bike general-status packet skipped: MTU $negotiatedMtu is below the required 58 bytes.")
         }
     }
 
@@ -739,10 +794,15 @@ class N250BleProbe(
         missedCallsCharacteristic = null
         buttonCharacteristic = null
         negotiatedMtu = 23
+        serviceInitializationPending = false
+        generalMtuWarningShown = false
+        handler.removeCallbacks(postDiscoveryInitTimeoutRunnable)
     }
 
     private fun closeGattOnly() {
         handler.removeCallbacks(connectionTimeoutRunnable)
+        handler.removeCallbacks(postDiscoveryInitTimeoutRunnable)
+        serviceInitializationPending = false
         handler.removeCallbacks(navigationStreamRunnable)
         handler.removeCallbacks(heartbeatRunnable)
         handler.removeCallbacks(controlPollRunnable)
