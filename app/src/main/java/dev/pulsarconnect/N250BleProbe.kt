@@ -37,6 +37,8 @@ class N250BleProbe(
     private var monitorTargets: List<BluetoothGattCharacteristic> = emptyList()
     private var monitorIndex = 0
     private var currentMonitorCharacteristic: BluetoothGattCharacteristic? = null
+    // Hold Maps frames until optional GATT monitor operations finish.
+    private var monitorInitializationComplete = false
     private val gattReportLines = mutableListOf<String>()
     private val connectionEvents = java.util.ArrayDeque<String>()
     private fun recordConnectionEvent(message: String) {
@@ -269,6 +271,7 @@ class N250BleProbe(
                 if (characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID) {
                     controlReadPending = false
                     if (status == BluetoothGatt.GATT_SUCCESS) processHandlebarBytes(value)
+                    nextMonitorTarget(g)
                 } else {
                     if (status == BluetoothGatt.GATT_SUCCESS) reportCharacteristicValue(characteristic, value)
                     nextMonitorTarget(g)
@@ -422,6 +425,7 @@ class N250BleProbe(
             }
         monitorIndex = 0
         currentMonitorCharacteristic = null
+        monitorInitializationComplete = false
         nextMonitorTarget(g)
         handler.removeCallbacks(heartbeatRunnable)
         handler.postDelayed(heartbeatRunnable, 2_000L)
@@ -491,7 +495,10 @@ class N250BleProbe(
         if (gatt !== g) return
         if (monitorIndex >= monitorTargets.size) {
             currentMonitorCharacteristic = null
+            monitorInitializationComplete = true
             onStatus("GATT monitoring ready • ${monitorTargets.size} readable/notify characteristics inspected.")
+            flushNavigationFrame()
+            resumeNavigationStreamIfReady()
             return
         }
         val characteristic = monitorTargets[monitorIndex++]
@@ -771,7 +778,8 @@ class N250BleProbe(
     }
 
     private fun isNavigationReady(): Boolean =
-        gatt != null && navigationCharacteristic != null && negotiatedMtu >= 51 && !serviceInitializationPending
+        gatt != null && navigationCharacteristic != null && negotiatedMtu >= 51 &&
+            !serviceInitializationPending && monitorInitializationComplete
 
     private fun resumeNavigationStreamIfReady() {
         if (!isNavigationReady() || activeNavigationInstruction == null) return
@@ -817,7 +825,7 @@ class N250BleProbe(
     private fun flushNavigationFrame() {
         val characteristic = navigationCharacteristic ?: return
         val frame = pendingNavigationFrame ?: return
-        if (negotiatedMtu < 51) return
+        if (negotiatedMtu < 51 || !monitorInitializationComplete) return
         val writeType = if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
             BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         } else if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) {
@@ -911,6 +919,7 @@ class N250BleProbe(
         buttonCharacteristic = null
         negotiatedMtu = 23
         serviceInitializationPending = false
+        monitorInitializationComplete = false
         generalMtuWarningShown = false
         handler.removeCallbacks(postDiscoveryInitTimeoutRunnable)
     }
@@ -931,6 +940,7 @@ class N250BleProbe(
         clearConnectionState()
         monitorTargets = emptyList()
         monitorIndex = 0
+        monitorInitializationComplete = false
         currentMonitorCharacteristic = null
         negotiatedMtu = 23
         try { gatt?.disconnect(); gatt?.close() }
