@@ -287,6 +287,7 @@ class N250BleProbe(
                 if (characteristic.uuid.toString() == OtcTbtPacketBuilder.HANDLEBAR_UUID) {
                     controlReadPending = false
                     if (status == BluetoothGatt.GATT_SUCCESS) processHandlebarBytes(value)
+                    nextMonitorTarget(g)
                 } else {
                     if (status == BluetoothGatt.GATT_SUCCESS) reportCharacteristicValue(characteristic, value)
                     nextMonitorTarget(g)
